@@ -214,7 +214,7 @@ Template
 │
 ├── recordingStartMode: enum         (immediate / firstNote)
 │
-├── liveScoreEnabled: Bool
+├── liveScoreMode: enum             (off / mini / full, §4.5)
 │
 └── tracks: [TrackConfig]            ← v2.0은 항상 [단일 항목], v3.0은 N개
 
@@ -893,7 +893,7 @@ v1.0 메뉴(상태 / 레코딩 시작 / 스튜디오 열기 / 설정 / 종료)�
 - 첫 실행 시(`templates.json`이 없을 때) `Default` 템플릿을 만든다:
   - name: "Default" / `isDefault = true`
   - tempo.bpm: 120 / timeSignature: 4/4
-  - metronomeEnabled: false / recordingStartMode: .immediate / liveScoreEnabled: false
+  - metronomeEnabled: false / recordingStartMode: .immediate / liveScoreMode: .off
   - tracks: [채널 1, 프리셋 = 내장 DLS · program 0 "Acoustic Grand Piano"]
 
 ### 6.2 기존 .mid 파일

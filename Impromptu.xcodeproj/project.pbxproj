@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A1000001000000000000EA01 /* Template.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA11 /* Template.swift */; };
+		A1000001000000000000EA02 /* TemplateManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA12 /* TemplateManager.swift */; };
+		A1000001000000000000EA03 /* TemplateManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA13 /* TemplateManagerTests.swift */; };
 		A1000001000000000000E6F1 /* ImpromptuApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E5F1 /* ImpromptuApp.swift */; };
 		A1000001000000000000E6F2 /* AppMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E5F2 /* AppMenu.swift */; };
 		A1000001000000000000E6F3 /* StudioView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E5F3 /* StudioView.swift */; };
@@ -36,7 +39,21 @@
 		AABBCCDD00110011AABBCCEE /* vexflow.js in Resources */ = {isa = PBXBuildFile; fileRef = AABBCCDD00110011AABBCCDD /* vexflow.js */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		A1000001000000000000EA30 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1000001000000000000E1F2 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A1000001000000000000E1F5;
+			remoteInfo = Impromptu;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
+		A1000001000000000000EA11 /* Template.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Template.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA12 /* TemplateManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateManager.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA13 /* TemplateManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateManagerTests.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA14 /* ImpromptuTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ImpromptuTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1000001000000000000E1F6 /* Impromptu.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Impromptu.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1000001000000000000E5F1 /* ImpromptuApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImpromptuApp.swift; sourceTree = "<group>"; };
 		A1000001000000000000E5F2 /* AppMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppMenu.swift; sourceTree = "<group>"; };
@@ -85,6 +102,7 @@
 			isa = PBXGroup;
 			children = (
 				A1000001000000000000E4F1 /* Impromptu */,
+				A1000001000000000000EA15 /* ImpromptuTests */,
 				A1000001000000000000E1F4 /* Products */,
 				A1000001000000000000E60B /* Shared.xcconfig */,
 			);
@@ -94,6 +112,7 @@
 			isa = PBXGroup;
 			children = (
 				A1000001000000000000E1F6 /* Impromptu.app */,
+				A1000001000000000000EA14 /* ImpromptuTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -108,6 +127,8 @@
 				A1000001000000000000E5F6 /* MIDIEvent.swift */,
 				A1000001000000000000E5F7 /* AudioEngine.swift */,
 				A1000001000000000000E5F8 /* AppServices.swift */,
+				A1000001000000000000EA11 /* Template.swift */,
+				A1000001000000000000EA12 /* TemplateManager.swift */,
 				A1000001000000000000E5F9 /* TimedMIDIEvent.swift */,
 				A1000001000000000000E5FA /* RecordingEngine.swift */,
 				A1000001000000000000E5FB /* MIDIFileWriter.swift */,
@@ -141,6 +162,14 @@
 			path = Resources;
 			sourceTree = "<group>";
 		};
+		A1000001000000000000EA15 /* ImpromptuTests */ = {
+			isa = PBXGroup;
+			children = (
+				A1000001000000000000EA13 /* TemplateManagerTests.swift */,
+			);
+			path = ImpromptuTests;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -161,6 +190,22 @@
 			productReference = A1000001000000000000E1F6 /* Impromptu.app */;
 			productType = "com.apple.product-type.application";
 		};
+		A1000001000000000000EA20 /* ImpromptuTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1000001000000000000EA40 /* Build configuration list for PBXNativeTarget "ImpromptuTests" */;
+			buildPhases = (
+				A1000001000000000000EA21 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A1000001000000000000EA31 /* PBXTargetDependency */,
+			);
+			name = ImpromptuTests;
+			productName = ImpromptuTests;
+			productReference = A1000001000000000000EA14 /* ImpromptuTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -173,6 +218,9 @@
 				TargetAttributes = {
 					A1000001000000000000E1F5 = {
 						CreatedOnToolsVersion = 15.2;
+					};
+					A1000001000000000000EA20 = {
+						TestTargetID = A1000001000000000000E1F5;
 					};
 				};
 			};
@@ -191,6 +239,7 @@
 			projectRoot = "";
 			targets = (
 				A1000001000000000000E1F5 /* Impromptu */,
+				A1000001000000000000EA20 /* ImpromptuTests */,
 			);
 		};
 /* End PBXProject section */
@@ -220,6 +269,8 @@
 				A1000001000000000000E6F5 /* MIDIEvent.swift in Sources */,
 				A1000001000000000000E6F6 /* AudioEngine.swift in Sources */,
 				A1000001000000000000E6F7 /* AppServices.swift in Sources */,
+				A1000001000000000000EA01 /* Template.swift in Sources */,
+				A1000001000000000000EA02 /* TemplateManager.swift in Sources */,
 				A1000001000000000000E6F8 /* TimedMIDIEvent.swift in Sources */,
 				A1000001000000000000E6F9 /* RecordingEngine.swift in Sources */,
 				A1000001000000000000E6FA /* MIDIFileWriter.swift in Sources */,
@@ -240,7 +291,23 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A1000001000000000000EA21 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1000001000000000000EA03 /* TemplateManagerTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A1000001000000000000EA31 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A1000001000000000000E1F5 /* Impromptu */;
+			targetProxy = A1000001000000000000EA30 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXVariantGroup section */
 		A1000001000000000000E60F /* Localizable.strings */ = {
@@ -416,6 +483,36 @@
 			};
 			name = Release;
 		};
+		A1000001000000000000EA41 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = net.ceinfactory.app.impromptu.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Impromptu.app/Contents/MacOS/Impromptu";
+			};
+			name = Debug;
+		};
+		A1000001000000000000EA42 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = net.ceinfactory.app.impromptu.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Impromptu.app/Contents/MacOS/Impromptu";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -433,6 +530,15 @@
 			buildConfigurations = (
 				A1000001000000000000E3F3 /* Debug */,
 				A1000001000000000000E3F4 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1000001000000000000EA40 /* Build configuration list for PBXNativeTarget "ImpromptuTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1000001000000000000EA41 /* Debug */,
+				A1000001000000000000EA42 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

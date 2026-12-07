@@ -9,6 +9,7 @@ final class AppServices: ObservableObject {
     let settings     = SettingsStore()
     let midiPlayer   = MIDIPlayer()
     let sfDownloader = SoundFontDownloadManager()
+    let templateManager: TemplateManager
 
     // RecordingStore는 SettingsStore + AudioEngine 참조가 필요하므로 lazy로 초기화
     private(set) lazy var recordingStore: RecordingStore = {
@@ -20,6 +21,8 @@ final class AppServices: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     init() {
+        // SwiftUI creates AppServices on the main actor at app launch.
+        templateManager = MainActor.assumeIsolated { TemplateManager() }
         midiPlayer.audioEngine = audioEngine
 
         // 다운로드 완료 → 사운드폰트 목록 재검색
