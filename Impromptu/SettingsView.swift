@@ -174,7 +174,7 @@ struct SettingsView: View {
                         Text(device.name).tag(device.uid)
                     }
                 }
-                .onChange(of: settings.outputDeviceUID) { uid in
+                .onChange(of: settings.outputDeviceUID) { _, uid in
                     if uid.isEmpty { audioEngine.resetOutputDevice() }
                     else           { audioEngine.setOutputDevice(uid: uid) }
                     settings.persist()
@@ -197,13 +197,13 @@ struct SettingsView: View {
                         TextField("", value: $settings.defaultBPM, format: .number)
                             .frame(width: 60)
                             .multilineTextAlignment(.trailing)
-                            .onChange(of: settings.defaultBPM) { bpm in
+                            .onChange(of: settings.defaultBPM) { _, bpm in
                                 settings.defaultBPM = max(20, min(300, bpm))
                                 settings.persist()
                             }
                         Stepper("", value: $settings.defaultBPM, in: 20...300, step: 1)
                             .labelsHidden()
-                            .onChange(of: settings.defaultBPM) { _ in settings.persist() }
+                            .onChange(of: settings.defaultBPM) { settings.persist() }
                     }
                     .fixedSize()
                 }
@@ -213,7 +213,7 @@ struct SettingsView: View {
                         Text(mode.displayName).tag(mode)
                     }
                 }
-                .onChange(of: settings.saveMode) { _ in settings.persist() }
+                .onChange(of: settings.saveMode) { settings.persist() }
 
                 LabeledContent("settings.save.directory") {
                     HStack(spacing: 8) {

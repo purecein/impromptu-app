@@ -50,7 +50,7 @@ struct StudioView: View {
             }
         }
         // 다운로드 완료 후 새 SF2가 목록에 추가되면 Picker 상태 동기화
-        .onChange(of: audioEngine.availableSoundFonts) { _ in syncStateFromEngine() }
+        .onChange(of: audioEngine.availableSoundFonts) { syncStateFromEngine() }
 
         // ── BPM 저장 시트 ────────────────────────────────────────────────────
         .sheet(isPresented: $recordingStore.showBPMSheet,
@@ -79,7 +79,7 @@ struct StudioView: View {
         // ── 삭제 확인 다이얼로그 ─────────────────────────────────────────────
         // confirmationDialog 는 Ventura 디버그 빌드에서 LaunchServices 캐시 문제로
         // 회색 기본 아이콘이 나온다. NSAlert를 직접 생성해 alert.icon을 명시 지정.
-        .onChange(of: deleteConfirmItemID) { itemID in
+        .onChange(of: deleteConfirmItemID) { _, itemID in
             guard let itemID else { return }
             deleteConfirmItemID = nil   // 상태 즉시 초기화
             showDeleteAlert(itemID: itemID)
@@ -193,7 +193,7 @@ struct StudioView: View {
                 .labelsHidden()
                 .accessibilityLabel("studio.accessibility.soundfont")
                 .frame(maxWidth: .infinity)
-                .onChange(of: selectedSoundFontID) { id in
+                .onChange(of: selectedSoundFontID) { _, id in
                     if id == AudioEngine.dlsIdentifier {
                         audioEngine.selectDLS()
                     } else if let sf = audioEngine.availableSoundFonts.first(where: { $0.id == id }) {
@@ -226,7 +226,7 @@ struct StudioView: View {
                 .accessibilityLabel("studio.accessibility.category")
                 .frame(width: 140)
                 .disabled(isPianoOnly)
-                .onChange(of: selectedCategory) { _ in
+                .onChange(of: selectedCategory) {
                     guard !isPianoOnly else { return }
                     if let first = InstrumentList.instruments(in: selectedCategory).first {
                         selectedProgram = first.id
@@ -244,7 +244,7 @@ struct StudioView: View {
                 .accessibilityLabel("studio.accessibility.instrument")
                 .frame(maxWidth: .infinity)
                 .disabled(isPianoOnly)
-                .onChange(of: selectedProgram) { program in
+                .onChange(of: selectedProgram) { _, program in
                     guard !isPianoOnly else { return }
                     audioEngine.setInstrument(program: program)
                 }
