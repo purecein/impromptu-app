@@ -20,6 +20,8 @@
 - UI 문자열은 `Localizable` 키로 관리하고 한국어·영어 값을 함께 추가한다. GM 악기 이름은 영어 원문을 유지한다.
 - MIDI 파일은 SMF Format 0, 480 PPQN을 사용한다. 바이트 형식에 영향이 있는 변경은 단위 테스트로 검증한다.
 - [설계서](docs/impromptu-v2.0-design.md)의 확정 사항과 충돌하면 구현을 중단하고 `BLOCKED`로 보고한다.
+- 빌드는 명령행에 `'OTHER_SWIFT_FLAGS=$(inherited) -disable-sandbox' CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=`를 붙인다 (Codex 샌드박스에서 SwiftUI 매크로 실행이 막히기 때문). 프로젝트 파일에는 넣지 않는다.
+- Codex 샌드박스에서는 호스트형 `xcodebuild test`가 실행되지 않는다. 테스트는 build-for-testing까지 확인하고 `tests`는 `NOT_VERIFIED`로 보고한다. 실행 · 판정은 Claude가 한다.
 
 ## 보고
 

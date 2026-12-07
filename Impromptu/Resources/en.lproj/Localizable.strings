@@ -63,6 +63,55 @@
 "settings.sidebar.save"          = "Save";
 "settings.sidebar.soundfont"     = "Soundfonts";
 "settings.sidebar.about"         = "About";
+"settings.sidebar.templates"     = "Templates";
+
+// Templates
+"templates.list.title" = "Template List";
+"templates.list.bpm %lld" = "%lld BPM";
+"templates.new" = "New Template";
+"templates.edit" = "Edit";
+"templates.editor.title %@" = "Edit Template — %@";
+"templates.name" = "Name";
+"templates.bpm" = "BPM";
+"templates.free_tempo" = "Free Tempo";
+"templates.time_signature" = "Time Signature";
+"templates.time_signature.numerator" = "Numerator";
+"templates.time_signature.denominator" = "Denominator";
+"templates.metronome" = "Metronome";
+"templates.on" = "on";
+"templates.off" = "off";
+"templates.live_score" = "Live Score";
+"templates.live_score.mini" = "Mini";
+"templates.live_score.full" = "Full";
+"templates.start_mode" = "Start Mode";
+"templates.start_mode.immediate" = "Start Immediately";
+"templates.start_mode.first_note" = "On First Note";
+"templates.track" = "Track";
+"templates.soundfont" = "Soundfont";
+"templates.soundfont.dls" = "Built-in macOS (DLS)";
+"templates.preset" = "Preset";
+"templates.default" = "Default Template";
+"templates.make_default" = "Set as Default";
+"templates.delete" = "Delete";
+"templates.cancel" = "Cancel";
+"templates.save" = "Save";
+"templates.ok" = "OK";
+"templates.discard.title" = "Discard changes?";
+"templates.discard.message" = "You have unsaved changes.";
+"templates.keep_editing" = "Keep Editing";
+"templates.discard" = "Discard";
+"templates.delete.title" = "Delete template?";
+"templates.delete.message %@" = "The template “%@” will be deleted.";
+"templates.validation.name.empty" = "Enter a template name";
+"templates.validation.name.duplicate" = "A template with this name already exists";
+"templates.validation.bpm" = "BPM must be a whole number from 40 to 240";
+"templates.validation.numerator" = "The numerator must be a whole number from 1 to 32";
+"templates.validation.denominator" = "The denominator must be 2, 4, 8, or 16";
+"templates.save.error" = "Couldn’t save the template";
+"templates.default.error" = "Couldn’t change the default template";
+"templates.default.error.message" = "Your edits were saved. Click Save to try setting the default again.";
+"templates.delete.error" = "Couldn’t delete the template";
+"templates.storage.error.message" = "Check that the template file is accessible.";
 
 // MARK: - Settings › MIDI
 

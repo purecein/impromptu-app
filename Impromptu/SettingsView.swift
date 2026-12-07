@@ -7,6 +7,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     case midi      = "midi"
     case audio     = "audio"
     case save      = "save"
+    case templates = "templates"
     case soundFont = "soundFont"
     case about     = "about"
 
@@ -17,6 +18,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .midi:      return "settings.sidebar.midi"
         case .audio:     return "settings.sidebar.audio"
         case .save:      return "settings.sidebar.save"
+        case .templates: return "settings.sidebar.templates"
         case .soundFont: return "settings.sidebar.soundfont"
         case .about:     return "settings.sidebar.about"
         }
@@ -27,6 +29,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .midi:      return "pianokeys"
         case .audio:     return "speaker.wave.2"
         case .save:      return "folder"
+        case .templates: return "list.bullet.rectangle"
         case .soundFont: return "music.note.list"
         case .about:     return "info.circle"
         }
@@ -80,6 +83,7 @@ struct SettingsView: View {
         case .midi:      midiSection
         case .audio:     audioSection
         case .save:      saveSection
+        case .templates: TemplateSettingsView()
         case .soundFont: soundFontSection
         case .about:     aboutSection
         }
@@ -190,24 +194,6 @@ struct SettingsView: View {
     private var saveSection: some View {
         Form {
             Section {
-                HStack {
-                    Text("settings.save.default_bpm")
-                    Spacer()
-                    HStack(spacing: 4) {
-                        TextField("", value: $settings.defaultBPM, format: .number)
-                            .frame(width: 60)
-                            .multilineTextAlignment(.trailing)
-                            .onChange(of: settings.defaultBPM) { _, bpm in
-                                settings.defaultBPM = max(20, min(300, bpm))
-                                settings.persist()
-                            }
-                        Stepper("", value: $settings.defaultBPM, in: 20...300, step: 1)
-                            .labelsHidden()
-                            .onChange(of: settings.defaultBPM) { settings.persist() }
-                    }
-                    .fixedSize()
-                }
-
                 Picker("settings.save.mode", selection: $settings.saveMode) {
                     ForEach(SettingsStore.SaveMode.allCases, id: \.self) { mode in
                         Text(mode.displayName).tag(mode)

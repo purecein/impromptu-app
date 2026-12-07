@@ -8,7 +8,7 @@
 | 0 | 환경 · 브랜치 · 규칙 파일 | — | PASS | AC-0.1~0.3 PASS (2026-12-07) |
 | 1 | 최소 macOS 14 전환 · 기준선 | 0 | PASS | AC-1.1 PASS (경고 2종 = 기준), AC-1.2 PASS, AC-1.3 PASS (M-1.1 사용자 확인) |
 | 2 | 템플릿 모델 · TemplateManager | 1 | PASS | AC-2.1~2.3 PASS (xcodebuild test 11/11, Claude 실행), AC-2.4 PASS. 설계서 liveScoreMode enum 반영 |
-| 3 | 템플릿 화면 · 편집기 규칙 | 2 | 대기 | |
+| 3 | 템플릿 화면 · 편집기 규칙 | 2 | PASS | AC-3.1~3.5 PASS (UT 21/21, 접근성 조작 관찰). 결함 2건(v2.0 배지, 기본 지정 토글) 재위임 1회로 수정 |
 | 4 ● | RecordingSession · 녹음 경로 정리 | 2 | 대기 | |
 | 5 | 스튜디오 재편 · 템플릿 선택기 · 메뉴바 | 3, 4 | 대기 | |
 | 6 | 첫 노트 감지 | 4, 5 | 대기 | |

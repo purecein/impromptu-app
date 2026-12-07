@@ -52,6 +52,7 @@ struct ImpromptuApp: App {
                 .environmentObject(services.audioEngine)
                 .environmentObject(services.settings)
                 .environmentObject(services.sfDownloader)
+                .environment(services.templateManager)
         }
         .defaultSize(width: 650, height: 450)
     }

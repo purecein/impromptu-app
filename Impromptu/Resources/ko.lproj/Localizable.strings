@@ -63,6 +63,55 @@
 "settings.sidebar.save"          = "저장";
 "settings.sidebar.soundfont"     = "사운드폰트";
 "settings.sidebar.about"         = "정보";
+"settings.sidebar.templates"     = "템플릿";
+
+// Templates
+"templates.list.title" = "템플릿 목록";
+"templates.list.bpm %lld" = "%lld BPM";
+"templates.new" = "새 템플릿";
+"templates.edit" = "편집";
+"templates.editor.title %@" = "템플릿 편집 — %@";
+"templates.name" = "이름";
+"templates.bpm" = "BPM";
+"templates.free_tempo" = "자유 템포";
+"templates.time_signature" = "박자";
+"templates.time_signature.numerator" = "분자";
+"templates.time_signature.denominator" = "분모";
+"templates.metronome" = "메트로놈";
+"templates.on" = "on";
+"templates.off" = "off";
+"templates.live_score" = "실시간 악보";
+"templates.live_score.mini" = "미니";
+"templates.live_score.full" = "전체";
+"templates.start_mode" = "시작 방식";
+"templates.start_mode.immediate" = "즉시 시작";
+"templates.start_mode.first_note" = "첫 노트 감지";
+"templates.track" = "트랙";
+"templates.soundfont" = "사운드폰트";
+"templates.soundfont.dls" = "macOS 내장 (DLS)";
+"templates.preset" = "프리셋";
+"templates.default" = "기본 템플릿";
+"templates.make_default" = "기본으로 지정";
+"templates.delete" = "삭제";
+"templates.cancel" = "취소";
+"templates.save" = "저장";
+"templates.ok" = "확인";
+"templates.discard.title" = "변경 사항을 버릴까요?";
+"templates.discard.message" = "저장하지 않은 변경 사항이 있습니다.";
+"templates.keep_editing" = "계속 편집";
+"templates.discard" = "버리기";
+"templates.delete.title" = "템플릿을 삭제할까요?";
+"templates.delete.message %@" = "‘%@’ 템플릿이 삭제됩니다.";
+"templates.validation.name.empty" = "템플릿 이름을 입력하세요";
+"templates.validation.name.duplicate" = "이미 같은 이름의 템플릿이 있습니다";
+"templates.validation.bpm" = "BPM은 40~240 사이의 정수여야 합니다";
+"templates.validation.numerator" = "분자는 1~32 사이의 정수여야 합니다";
+"templates.validation.denominator" = "분모는 2, 4, 8, 16 중 하나여야 합니다";
+"templates.save.error" = "템플릿을 저장할 수 없습니다";
+"templates.default.error" = "기본 템플릿을 변경할 수 없습니다";
+"templates.default.error.message" = "편집 내용은 저장했습니다. 기본 지정을 다시 시도하려면 저장을 누르세요.";
+"templates.delete.error" = "템플릿을 삭제할 수 없습니다";
+"templates.storage.error.message" = "템플릿 파일에 접근할 수 있는지 확인하세요.";
 
 // MARK: - 설정 › MIDI
 
