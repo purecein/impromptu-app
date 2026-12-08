@@ -18,6 +18,17 @@ final class RecordingSession {
         effectiveTempo = template.tempo.bpm
     }
 
+    func waitForFirstNote(template: Template) {
+        self.template = template
+        effectiveTempo = template.tempo.bpm
+        startedAt = nil
+        state = .waitingForFirstNote
+    }
+
+    func cancelWaiting() {
+        state = .idle
+    }
+
     func start(template: Template, at date: Date) {
         self.template = template
         effectiveTempo = template.tempo.bpm

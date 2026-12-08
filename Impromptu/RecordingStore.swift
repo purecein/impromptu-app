@@ -7,11 +7,13 @@ import Combine
 @MainActor
 final class RecordingStore: ObservableObject {
     @Published private(set) var items: [RecordingItem] = []
-    @Published private(set) var isRecording = false
+    /// Shared by the armed and recording states so a displayed Stop stays bound to one session.
+    @Published private(set) var activeRecordingID: UUID?
     @Published var showBPMSheet = false
     @Published private(set) var currentTemplate: Template
 
     private(set) var pendingSaveItemID: UUID?
+    var onStudioPresentationRequested: (() -> Void)?
     var currentTemplateID: UUID { currentTemplate.id }
     let session: RecordingSession
 
@@ -25,7 +27,7 @@ final class RecordingStore: ObservableObject {
     private var templateSubscription: AnyCancellable?
     private var routingSubscription: AnyCancellable?
     private var isShuttingDown = false
-    private(set) var activeRecordingID: UUID?
+    var isRecording: Bool { session.state == .recording }
 
     /// 재시도할 때도 해당 녹음의 세션 BPM을 사용한다.
     var defaultBPM: Int { pendingSaveItemID.flatMap { unsavedBPM[$0] } ?? session.effectiveTempo }
@@ -70,7 +72,7 @@ final class RecordingStore: ObservableObject {
     func selectTemplate(id: UUID) -> Bool {
         guard !isRecording,
               let template = templateManager.templates.first(where: { $0.id == id }),
-              input.updateTemplate(template, onlyWhenIdle: true) else { return false }
+              input.updateTemplate(template, onlyWhenNotRecording: true, publish: enqueue) else { return false }
         publishCurrentTemplate(template)
         return true
     }
@@ -78,7 +80,7 @@ final class RecordingStore: ObservableObject {
     private func refreshCurrentTemplate() {
         let template = templateManager.templates.first(where: { $0.id == currentTemplateID })
             ?? templateManager.getDefault()
-        guard template != currentTemplate, input.updateTemplate(template) else { return }
+        guard template != currentTemplate, input.updateTemplate(template, publish: enqueue) else { return }
         publishCurrentTemplate(template)
     }
 
@@ -143,9 +145,11 @@ final class RecordingStore: ObservableObject {
     nonisolated func updateMIDIRouting(
         disabledSources: Set<String>,
         learningTarget: SettingsStore.LearningTarget?,
-        triggers: [String: SettingsStore.DeviceTriggers]
+        triggers: [String: SettingsStore.DeviceTriggers],
+        tempoControllers: [String: Set<UInt8>] = [:]
     ) {
-        input.updateRouting(disabledSources: disabledSources, learningTarget: learningTarget, triggers: triggers)
+        input.updateRouting(disabledSources: disabledSources, learningTarget: learningTarget,
+                            triggers: triggers, tempoControllers: tempoControllers)
     }
 
     private nonisolated func enqueue(_ result: RecordingMIDIInput.Result) {
@@ -155,17 +159,22 @@ final class RecordingStore: ObservableObject {
     private func apply(_ result: RecordingMIDIInput.Result) {
         guard !isShuttingDown else { return }
         switch result {
+        case .waiting(let id, let template):
+            session.waitForFirstNote(template: template)
+            activeRecordingID = id
         case .started(let start):
-            activeRecordingID = start.id
             session.start(template: start.template, at: start.date)
-            isRecording = true
+            activeRecordingID = start.id
             playRecordingSound(start: true)
+        case .cancelledWaiting(let id):
+            guard activeRecordingID == id else { return }
+            session.cancelWaiting()
+            activeRecordingID = nil
         case .stopped(let id):
             guard let stop = input.takeStoppedRecording(id: id) else { return }
             if activeRecordingID == id {
-                activeRecordingID = nil
                 session.stop()
-                isRecording = false
+                activeRecordingID = nil
                 playRecordingSound(start: false)
             }
             storeFinishedRecording(stop, automatically: savesAutomatically)
@@ -202,9 +211,12 @@ final class RecordingStore: ObservableObject {
         guard !isShuttingDown else { return }
         isShuttingDown = true
         let stopped = input.finishForTermination()
-        if activeRecordingID != nil { session.stop() }
+        if session.state == .waitingForFirstNote {
+            session.cancelWaiting()
+        } else if isRecording {
+            session.stop()
+        }
         activeRecordingID = nil
-        isRecording = false
         cancelSave()
         if savesAutomatically {
             for stop in stopped { storeFinishedRecording(stop, automatically: true) }
@@ -249,6 +261,7 @@ final class RecordingStore: ObservableObject {
         guard pendingSaveItemID == nil, !showBPMSheet, items.contains(where: { $0.id == itemID && !$0.isSaved }) else { return }
         pendingSaveItemID = itemID
         showBPMSheet = true
+        if !savesAutomatically { onStudioPresentationRequested?() }
     }
 
     // MARK: - BPM edit

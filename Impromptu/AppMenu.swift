@@ -16,6 +16,8 @@ struct AppMenu: View {
 
     var body: some View {
         let status = SessionStatus(state: recordingStore.session.state)
+        let sessionID = recordingStore.activeRecordingID
+        let canStop = sessionID != nil
         Text("menubar.session.title \(String(localized: status.title))")
             .foregroundStyle(.secondary)
 
@@ -36,20 +38,20 @@ struct AppMenu: View {
 
         Divider()
 
-        Button(recordingStore.isRecording ? "menubar.button.record_stop" : "menubar.button.record_start") { [sessionID = recordingStore.activeRecordingID] in
+        Button(canStop ? "menubar.button.record_stop" : "menubar.button.record_start") {
             recordingStore.performRecordingAction(displayedSessionID: sessionID)
         }
         .keyboardShortcut("r", modifiers: .command)
-        .disabled(!hasActiveSources && !recordingStore.isRecording)
+        .disabled(!hasActiveSources && !canStop)
         .help(
-            !hasActiveSources && !recordingStore.isRecording
+            !hasActiveSources && !canStop
                 ? (midiManager.connectedSources.isEmpty
                    ? "menubar.status.no_device" : "menubar.status.all_disabled")
                 : ""
         )
 
         // 활성 장치가 없을 때 이유 표시
-        if !hasActiveSources && !recordingStore.isRecording {
+        if !hasActiveSources && !canStop {
             Text(midiManager.connectedSources.isEmpty
                  ? "menubar.status.no_device"
                  : "menubar.status.all_disabled")

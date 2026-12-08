@@ -120,29 +120,31 @@ struct StudioView: View {
     // MARK: - Top section
 
     private var topSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let sessionID = recordingStore.activeRecordingID
+        let canStop = sessionID != nil
+        return VStack(alignment: .leading, spacing: 10) {
 
             CurrentSessionCard { template in
                 templateEditor = TemplateEditor(template: template)
             }
 
             // 레코딩 버튼 (시각적 토글 — ⌘R 시작, ⌘. 종료)
-            Button { [sessionID = recordingStore.activeRecordingID] in
+            Button {
                 recordingStore.performRecordingAction(displayedSessionID: sessionID)
             } label: {
                 Label(
-                    recordingStore.isRecording ? "studio.button.record_stop" : "studio.button.record_start",
-                    systemImage: recordingStore.isRecording
+                    canStop ? "studio.button.record_stop" : "studio.button.record_start",
+                    systemImage: canStop
                         ? "stop.circle.fill" : "record.circle"
                 )
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .tint(recordingStore.isRecording ? .gray : .red)
+            .tint(canStop ? .gray : .red)
             .keyboardShortcut("r", modifiers: .command)   // ⌘R — 시작 (토글 공용)
-            .disabled(!hasActiveSources && !recordingStore.isRecording)
+            .disabled(!hasActiveSources && !canStop)
             .help(
-                !hasActiveSources && !recordingStore.isRecording
+                !hasActiveSources && !canStop
                     ? (midiManager.connectedSources.isEmpty
                        ? "studio.help.no_device"
                        : "studio.help.all_disabled")

@@ -59,6 +59,7 @@ enum SessionSummary {
 struct CurrentSessionCard: View {
     @EnvironmentObject private var store: RecordingStore
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SettingsNavigation.self) private var settingsNavigation
     @State private var showsSelector = false
 
@@ -71,7 +72,15 @@ struct CurrentSessionCard: View {
             HStack {
                 Text("studio.session.title")
                 Spacer()
-                Text(status.title)
+                if status == .waitingForFirstNote && !reduceMotion {
+                    PhaseAnimator([1.0, 0.6]) { opacity in
+                        Text(status.title).opacity(opacity)
+                    } animation: { _ in
+                        .easeInOut(duration: 0.75)
+                    }
+                } else {
+                    Text(status.title)
+                }
                 if status == .recording, let start = store.session.startedAt {
                     TimelineView(.periodic(from: start, by: 1)) { timeline in
                         Text(SessionSummary.elapsed(from: start, to: timeline.date))

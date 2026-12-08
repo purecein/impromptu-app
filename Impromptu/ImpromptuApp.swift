@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct ImpromptuApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var services = AppServices()
     @State private var settingsNavigation = SettingsNavigation()
 
@@ -37,17 +38,7 @@ struct ImpromptuApp: App {
         }
         .menuBarExtraStyle(.menu)
 
-        Window("app.window.studio", id: "studio") {
-            StudioView()
-                .environmentObject(services.midiManager)
-                .environmentObject(services.recordingStore)
-                .environmentObject(services.midiPlayer)
-                .environmentObject(services.settings)
-                .environment(services.templateManager)
-                .environment(settingsNavigation)
-        }
-        .defaultSize(width: 480, height: 580)
-        .windowResizability(.contentSize)
+        studioScene
 
         Window("app.window.settings", id: "settings") {
             SettingsView()
@@ -59,5 +50,26 @@ struct ImpromptuApp: App {
                 .environment(settingsNavigation)
         }
         .defaultSize(width: 650, height: 450)
+    }
+
+    private var studioScene: some Scene {
+        // Install from App's environment even when the studio and menu are closed.
+        let open = openWindow
+        services.recordingStore.onStudioPresentationRequested = {
+            NSApp.activate(ignoringOtherApps: true)
+            open(id: "studio")
+        }
+
+        return Window("app.window.studio", id: "studio") {
+            StudioView()
+                .environmentObject(services.midiManager)
+                .environmentObject(services.recordingStore)
+                .environmentObject(services.midiPlayer)
+                .environmentObject(services.settings)
+                .environment(services.templateManager)
+                .environment(settingsNavigation)
+        }
+        .defaultSize(width: 480, height: 580)
+        .windowResizability(.contentSize)
     }
 }

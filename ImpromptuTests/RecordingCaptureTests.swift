@@ -220,11 +220,264 @@ struct RecordingCaptureTests {
         #expect(result.tickEvents.allSatisfy { channel(of: $0.event) == 15 })
     }
 
+    @Test @MainActor func firstNoteWritesLastPedalValueBeforeTheNoteAtSharedTickZero() async throws {
+        let firstNoteDate = Date(timeIntervalSince1970: 1_700_000_003)
+        try await withStore(mode: .auto, now: { firstNoteDate }) { store, manager, _, _ in
+            var template = manager.getDefault()
+            template.recordingStartMode = .firstNote
+            template.metronomeEnabled = true
+            try manager.save(template)
+            store.startRecording(hostTime: 100, startedAt: firstNoteDate.addingTimeInterval(-3))
+            await drainMainQueue()
+            let waitingID = try #require(store.activeRecordingID)
+            #expect(store.session.state == .waitingForFirstNote)
+            #expect(store.session.startedAt == nil)
+
+            for (offset, value): (Int, UInt8) in [0, 56, 127].enumerated() {
+                store.receiveMIDI(.controlChange(channel: 2, controller: 64, value: value),
+                                  hostTime: 120 + UInt64(offset), source: "A")
+            }
+            store.receiveMIDI(.controlChange(channel: 7, controller: 64, value: 32), hostTime: 125, source: "B")
+            store.receiveMIDI(.controlChange(channel: 3, controller: 64, value: 127), hostTime: 130, source: "CCOnly")
+
+            let first = 100 + hostTicks(forNanoseconds: 3_000_000_000)
+            let second = first + hostTicks(forNanoseconds: 500_500_000)
+            store.receiveMIDI(.noteOn(channel: 2, note: 60, velocity: 100), hostTime: first, source: "A")
+            await drainMainQueue()
+            #expect(store.session.state == .recording)
+            #expect(store.session.startedAt == firstNoteDate)
+            #expect(store.activeRecordingID == waitingID)
+            store.receiveMIDI(.noteOn(channel: 7, note: 62, velocity: 80), hostTime: second, source: "B")
+            store.stopRecording(hostTime: second + hostTicks(forNanoseconds: 100_000_000))
+            await drainMainQueue()
+
+            let urls = try #require(store.items.first?.savedURLs)
+            #expect(urls.count == 2)
+            let a = try #require(urls.first { $0.lastPathComponent.hasSuffix("_A.mid") })
+            let b = try #require(urls.first { $0.lastPathComponent.hasSuffix("_B.mid") })
+            for (url, pedal, noteNumber, tick): (URL, UInt8, UInt8, UInt32) in [(a, 127, 60, 0), (b, 32, 62, 480)] {
+                let take = try MIDIFileReader.parse(url: url)
+                #expect(take.ppqn == 480)
+                #expect(take.tickEvents.count == 4)
+                let cc = try #require(take.tickEvents.dropFirst().first)
+                let note = try #require(take.tickEvents.dropFirst(2).first)
+                #expect(cc.absoluteTick == 0)
+                #expect(note.absoluteTick == tick)
+                guard case .controlChange(channel: 0, controller: 64, value: let value) = cc.event,
+                      case .noteOn(channel: 0, note: let number, velocity: _) = note.event else {
+                    Issue.record("Expected the buffered pedal before the first note")
+                    continue
+                }
+                #expect(value == pedal)
+                #expect(number == noteNumber)
+            }
+        }
+    }
+
+    @Test @MainActor func armedMIDIExcludesTransportKnobAndNonControllerEventsButStillPlaysLive() async throws {
+        try await withStore(mode: .auto) { store, manager, _, _ in
+            var template = manager.getDefault()
+            template.recordingStartMode = .firstNote
+            try manager.save(template)
+            store.updateMIDIRouting(disabledSources: ["Disabled"], learningTarget: nil, triggers: [
+                "A": .init(start: .init(kind: .note, number: 40), stop: .init(kind: .cc, number: 20))
+            ], tempoControllers: ["A": [21]])
+            let play = MIDIEvent.noteOn(channel: 2, note: 40, velocity: 100)
+            store.receiveMIDI(play, hostTime: 100, source: "A")
+            store.receiveMIDI(.noteOn(channel: 2, note: 55, velocity: 100), hostTime: 101, source: "Disabled")
+            store.receiveMIDI(.noteOn(channel: 2, note: 54, velocity: 100), hostTime: 99, source: "A")
+            let waitingEvents: [MIDIEvent] = [
+                play,
+                .noteOff(channel: 2, note: 40),
+                .controlChange(channel: 2, controller: 20, value: 0),
+                .controlChange(channel: 2, controller: 21, value: 89),
+                .controlChange(channel: 2, controller: 0, value: 4),
+                .noteOn(channel: 2, note: 60, velocity: 0),
+                .noteOff(channel: 2, note: 60),
+                .pitchBend(channel: 2, value: 9_000),
+                .aftertouch(channel: 2, pressure: 80)
+            ]
+            var liveEvents: [String] = []
+            for (index, event) in waitingEvents.enumerated() {
+                store.receiveMIDI(event, hostTime: 110 + UInt64(index), source: "A") {
+                    liveEvents.append($0.debugDescription)
+                }
+            }
+            await drainMainQueue()
+            #expect(store.session.state == .waitingForFirstNote)
+            #expect(liveEvents == waitingEvents.map(\.debugDescription))
+
+            store.receiveMIDI(.noteOn(channel: 2, note: 64, velocity: 90), hostTime: 200, source: "A")
+            store.receiveMIDI(.controlChange(channel: 2, controller: 20, value: 127), hostTime: 250, source: "A")
+            await drainMainQueue()
+            let result = try MIDIFileReader.parse(url: try #require(store.items.first?.savedURLs.first))
+            #expect(noteNumbers(result) == [64, 64])
+            #expect(result.tickEvents.count == 3)
+            #expect(result.tickEvents.dropFirst().first?.absoluteTick == 0)
+        }
+    }
+
+    @Test @MainActor func firstNoteUsesSelectedAndEditedTemplateWithBufferedControllers() async throws {
+        try await withStore(mode: .auto) { store, manager, _, _ in
+            var original = manager.getDefault()
+            original.recordingStartMode = .firstNote
+            try manager.save(original)
+            var selected = original
+            selected.id = UUID()
+            selected.name = "New"
+            selected.isDefault = false
+            selected.tempo.bpm = 87
+            try manager.save(selected)
+
+            store.startRecording(hostTime: 100)
+            store.receiveMIDI(.controlChange(channel: 1, controller: 64, value: 127), hostTime: 110, source: "A")
+            store.receiveMIDI(.controlChange(channel: 1, controller: 70, value: 82), hostTime: 112, source: "A")
+            await drainMainQueue()
+            let id = try #require(store.activeRecordingID)
+            #expect(store.selectTemplate(id: selected.id))
+            await drainMainQueue()
+            #expect(store.session.state == .waitingForFirstNote)
+            #expect(store.session.template == selected)
+            #expect(store.activeRecordingID == id)
+
+            store.updateMIDIRouting(disabledSources: [], learningTarget: nil,
+                                    triggers: ["A": .init(stop: .init(kind: .cc, number: 70))])
+            selected.tempo.bpm = 93
+            selected.tracks[0].preset.program = 11
+            try manager.save(selected)
+            // The committed edit must update both template and exclusions before main delivery.
+            store.updateMIDIRouting(disabledSources: [], learningTarget: nil, triggers: [:])
+            store.receiveMIDI(.noteOn(channel: 1, note: 60, velocity: 70), hostTime: 120, source: "A")
+            #expect(!store.selectTemplate(id: original.id))
+            store.stopRecording(hostTime: 130)
+            await drainMainQueue()
+            #expect(store.session.template == selected)
+            let result = try MIDIFileReader.parse(url: try #require(store.items.first?.savedURLs.first))
+            #expect(result.bpm == 93)
+            #expect(controllerNumbers(result) == [64])
+            guard case .programChange(channel: 0, program: 11) = try #require(result.tickEvents.first).event else {
+                Issue.record("Expected the edited template's program")
+                return
+            }
+        }
+    }
+
+    @Test @MainActor func switchingToImmediateWhileWaitingStartsAtTheSwitchAndKeepsControllers() async throws {
+        try await withStore(mode: .dialog) { store, manager, _, _ in
+            let immediate = manager.getDefault()
+            var armed = Template.makeDefault()
+            armed.recordingStartMode = .firstNote
+            try manager.save(armed)
+            #expect(store.selectTemplate(id: armed.id))
+            store.startRecording(hostTime: 100)
+            store.receiveMIDI(.controlChange(channel: 1, controller: 64, value: 127), hostTime: 110, source: "A")
+            await drainMainQueue()
+            let id = try #require(store.activeRecordingID)
+
+            let before = mach_absolute_time()
+            #expect(store.selectTemplate(id: immediate.id))
+            let after = mach_absolute_time()
+            await drainMainQueue()
+            #expect(store.session.state == .recording)
+            #expect(store.session.startedAt != nil)
+            #expect(store.activeRecordingID == id)
+
+            let noteTime = after + hostTicks(forNanoseconds: 500_000_000)
+            store.receiveMIDI(.noteOn(channel: 1, note: 60, velocity: 100), hostTime: noteTime, source: "A")
+            store.stopRecording(hostTime: noteTime + hostTicks(forNanoseconds: 100_000_000))
+            await drainMainQueue()
+            let item = try #require(store.items.first)
+            guard case .unsaved(let tracks, let origin) = item.state else {
+                Issue.record("Expected the immediate recording")
+                return
+            }
+            #expect((before...after).contains(origin))
+            let result = try parse(try #require(tracks["A"]), start: origin)
+            #expect(controllerNumbers(result) == [64])
+            #expect(result.tickEvents.dropFirst().first?.absoluteTick == 0)
+            #expect((result.tickEvents.dropFirst(2).first?.absoluteTick ?? 0) > 0)
+        }
+    }
+
+    @Test @MainActor func waitingCancellationDiscardsCCAndCannotCancelTheNextSession() async throws {
+        try await withStore(mode: .dialog) { store, manager, directory, _ in
+            var template = manager.getDefault()
+            template.recordingStartMode = .firstNote
+            try manager.save(template)
+            store.updateMIDIRouting(disabledSources: [], learningTarget: nil, triggers: [
+                "A": .init(stop: .init(kind: .cc, number: 20))
+            ])
+
+            store.performRecordingAction(displayedSessionID: nil)
+            store.receiveMIDI(.controlChange(channel: 0, controller: 64, value: 127), hostTime: 0, source: "A")
+            await drainMainQueue()
+            #expect(store.session.state == .waitingForFirstNote)
+            let cancelled = try #require(store.activeRecordingID)
+            store.performRecordingAction(displayedSessionID: cancelled)
+            await drainMainQueue()
+            #expect(store.session.state == .idle)
+            #expect(store.activeRecordingID == nil)
+            #expect(!store.showBPMSheet)
+            #expect(store.items.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: directory.path))
+
+            store.performRecordingAction(displayedSessionID: nil)
+            await drainMainQueue()
+            let nextID = try #require(store.activeRecordingID)
+            #expect(nextID != cancelled)
+            store.performRecordingAction(displayedSessionID: cancelled)
+            await drainMainQueue()
+            #expect(store.session.state == .waitingForFirstNote)
+            #expect(store.activeRecordingID == nextID)
+            store.receiveMIDI(.controlChange(channel: 0, controller: 1, value: 80), hostTime: 0, source: "A")
+            store.receiveMIDI(.controlChange(channel: 0, controller: 20, value: 127), hostTime: 0, source: "A")
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 100), hostTime: 0, source: "A")
+            await drainMainQueue()
+            #expect(store.session.state == .idle)
+            #expect(store.activeRecordingID == nil)
+            #expect(!store.showBPMSheet)
+            #expect(store.items.isEmpty)
+
+            store.performRecordingAction(displayedSessionID: nil)
+            store.receiveMIDI(.noteOn(channel: 0, note: 61, velocity: 100), hostTime: 0, source: "A")
+            store.stopRecording()
+            await drainMainQueue()
+            let item = try #require(store.items.first)
+            guard case .unsaved(let tracks, let origin) = item.state else {
+                Issue.record("Expected a take from the subsequent session")
+                return
+            }
+            #expect(controllerNumbers(try parse(try #require(tracks["A"]), start: origin)).isEmpty)
+        }
+    }
+
+    @Test @MainActor func terminationDiscardsArmedSessionAndItsQueuedResults() async throws {
+        try await withStore(mode: .auto) { store, manager, directory, _ in
+            var template = manager.getDefault()
+            template.recordingStartMode = .firstNote
+            try manager.save(template)
+            store.startRecording(hostTime: 100)
+            store.receiveMIDI(.controlChange(channel: 0, controller: 64, value: 127), hostTime: 110, source: "A")
+            await drainMainQueue()
+            #expect(store.session.state == .waitingForFirstNote)
+            template.tempo.bpm = 90
+            try manager.save(template)
+            store.prepareForTermination()
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 100), hostTime: 120, source: "A")
+            await drainMainQueue()
+            #expect(store.session.state == .idle)
+            #expect(store.activeRecordingID == nil)
+            #expect(!store.showBPMSheet)
+            #expect(store.items.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: directory.path))
+        }
+    }
+
     @Test @MainActor func automaticSaveUsesSnapshotTempoAndCreatesOnlyPlayableDeviceFiles() async throws {
         try await withStore(mode: .auto) { store, manager, directory, _ in
             var template = manager.getDefault()
             template.tempo = Tempo(bpm: 96, isFreeTempo: true)
-            template.recordingStartMode = .firstNote // Phase 4 still starts immediately.
+            template.recordingStartMode = .immediate
             template.tracks[0].preset.program = 35
             try manager.save(template)
             let date = Date(timeIntervalSince1970: 1_700_000_000)
@@ -519,8 +772,77 @@ struct RecordingCaptureTests {
         #expect(statuses == [80, 81, 0, 0])
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func completedDialogTakeRequestsStudioOnce(midiStop: Bool) async throws {
+        try await withStore(mode: .dialog) { store, _, _, _ in
+            var requests: [UUID] = []
+            store.onStudioPresentationRequested = { [weak store] in
+                guard let store, let id = store.pendingSaveItemID, store.showBPMSheet else {
+                    Issue.record("Expected the BPM sheet to be pending before requesting the studio")
+                    return
+                }
+                requests.append(id)
+            }
+            store.updateMIDIRouting(disabledSources: [], learningTarget: nil,
+                                    triggers: ["A": .init(stop: .init(kind: .cc, number: 21))])
+            store.startRecording(hostTime: 100)
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 100), hostTime: 110, source: "A")
+            await drainMainQueue()
+            #expect(requests.isEmpty)
+            if midiStop {
+                store.receiveMIDI(.controlChange(channel: 0, controller: 21, value: 127), hostTime: 120, source: "A")
+            } else {
+                let sessionID = try #require(store.activeRecordingID)
+                store.performRecordingAction(displayedSessionID: sessionID)
+            }
+            await drainMainQueue()
+            let item = try #require(store.items.first)
+            #expect(store.pendingSaveItemID == item.id)
+            #expect(requests == [item.id])
+        }
+    }
+
+    @Test @MainActor func automaticallySavedTakeDoesNotRequestStudio() async throws {
+        try await withStore(mode: .auto) { store, _, _, _ in
+            var requestCount = 0
+            store.onStudioPresentationRequested = { requestCount += 1 }
+            store.startRecording(hostTime: 100)
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 100), hostTime: 110, source: "A")
+            store.stopRecording(hostTime: 120)
+            await drainMainQueue()
+            #expect(store.items.first?.isSaved == true)
+            #expect(!store.showBPMSheet)
+            #expect(requestCount == 0)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func stoppingWithoutNotesDoesNotRequestStudio(firstNoteMode: Bool) async throws {
+        try await withStore(mode: .dialog) { store, manager, directory, _ in
+            var requestCount = 0
+            store.onStudioPresentationRequested = { requestCount += 1 }
+            var template = manager.getDefault()
+            template.recordingStartMode = firstNoteMode ? .firstNote : .immediate
+            try manager.save(template)
+            store.updateMIDIRouting(disabledSources: [], learningTarget: nil,
+                                    triggers: ["A": .init(stop: .init(kind: .cc, number: 21))])
+            store.startRecording(hostTime: 100)
+            store.receiveMIDI(.controlChange(channel: 0, controller: 64, value: 127), hostTime: 110, source: "A")
+            await drainMainQueue()
+            #expect(store.session.state == (firstNoteMode ? .waitingForFirstNote : .recording))
+            store.receiveMIDI(.controlChange(channel: 0, controller: 21, value: 127), hostTime: 120, source: "A")
+            await drainMainQueue()
+            #expect(store.items.isEmpty)
+            #expect(!store.showBPMSheet)
+            #expect(!FileManager.default.fileExists(atPath: directory.path))
+            #expect(requestCount == 0)
+        }
+    }
+
     @Test @MainActor func midiStopLeavesOpenBPMSheetBoundToItsOriginalItem() async throws {
         try await withStore(mode: .dialog) { store, manager, _, _ in
+            var requestCount = 0
+            store.onStudioPresentationRequested = { requestCount += 1 }
             store.updateMIDIRouting(disabledSources: [], learningTarget: nil,
                          triggers: ["A": .init(stop: .init(kind: .cc, number: 21))])
             store.startRecording(hostTime: 100)
@@ -529,6 +851,7 @@ struct RecordingCaptureTests {
             await drainMainQueue()
             let firstID = try #require(store.pendingSaveItemID)
             let firstBPM = store.defaultBPM
+            #expect(requestCount == 1)
 
             var template = manager.getDefault()
             template.tempo.bpm = 97
@@ -542,6 +865,7 @@ struct RecordingCaptureTests {
             #expect(store.showBPMSheet)
             #expect(store.pendingSaveItemID == firstID)
             #expect(store.defaultBPM == firstBPM)
+            #expect(requestCount == 1)
             store.savePending(bpm: 111)
             let first = try #require(store.items.first { $0.id == firstID })
             let url = try #require(first.savedURLs.first)

@@ -1,9 +1,9 @@
 import Foundation
 
-/// Serializes physical MIDI input and UI transport against one active capture.
+/// Serializes physical MIDI input and UI transport against one armed or recording session.
 final class RecordingMIDIInput: @unchecked Sendable {
     struct Start {
-        let id = UUID()
+        let id: UUID
         let hostTime: UInt64
         let date: Date
         let template: Template
@@ -17,7 +17,9 @@ final class RecordingMIDIInput: @unchecked Sendable {
     }
 
     enum Result {
+        case waiting(id: UUID, template: Template)
         case started(Start)
+        case cancelledWaiting(UUID)
         case stopped(UUID)
         case learned(SettingsStore.TriggerEvent, SettingsStore.LearningTarget)
     }
@@ -31,13 +33,42 @@ final class RecordingMIDIInput: @unchecked Sendable {
         var capture: RecordingCapture
     }
 
+    private struct Waiting {
+        let id: UUID
+        let armedHostTime: UInt64
+        var template: Template
+        var exclusions: [String: RecordingExclusions]
+        var controllers: [String: [UInt8: BufferedController]] = [:]
+        private var nextOrder = 0
+
+        init(id: UUID, armedHostTime: UInt64, template: Template, exclusions: [String: RecordingExclusions]) {
+            self.id = id
+            self.armedHostTime = armedHostTime
+            self.template = template
+            self.exclusions = exclusions
+        }
+
+        mutating func buffer(controller: UInt8, value: UInt8, source: String) {
+            guard RecordingExclusions.recordsController(controller, excluding: exclusions[source]) else { return }
+            controllers[source, default: [:]][controller] = BufferedController(value: value, order: nextOrder)
+            nextOrder += 1
+        }
+    }
+
+    private struct BufferedController {
+        let value: UInt8
+        let order: Int
+    }
+
     private let lock = NSLock()
     private let now: @Sendable () -> Date
     private var template: Template
     private var disabledSources: Set<String> = []
     private var triggers: [String: SettingsStore.DeviceTriggers] = [:]
+    private var tempoControllers: [String: Set<UInt8>] = [:]
     private var learningTarget: SettingsStore.LearningTarget?
     private var submittedLearnID: UUID?
+    private var waiting: Waiting?
     private var active: Active?
     private var pendingStops: [Stop] = []
     private var lastStopHostTime: UInt64 = 0
@@ -48,11 +79,22 @@ final class RecordingMIDIInput: @unchecked Sendable {
         self.now = now
     }
 
-    @discardableResult
-    func updateTemplate(_ template: Template, onlyWhenIdle: Bool = false) -> Bool {
+    func updateTemplate(_ template: Template, onlyWhenNotRecording: Bool = false, publish: (Result) -> Void) -> Bool {
         lock.withLock {
-            guard !isShuttingDown, !onlyWhenIdle || active == nil else { return false }
+            guard !isShuttingDown, !onlyWhenNotRecording || active == nil else { return false }
+            guard self.template != template else { return true }
             self.template = template
+            if var waiting {
+                waiting.template = template
+                waiting.exclusions = snapshotExclusions()
+                switch template.recordingStartMode {
+                case .firstNote:
+                    self.waiting = waiting
+                    publish(.waiting(id: waiting.id, template: template))
+                case .immediate:
+                    beginRecording(from: waiting, at: mach_absolute_time(), publish: publish)
+                }
+            }
             return true
         }
     }
@@ -60,13 +102,15 @@ final class RecordingMIDIInput: @unchecked Sendable {
     func updateRouting(
         disabledSources: Set<String>,
         learningTarget: SettingsStore.LearningTarget?,
-        triggers: [String: SettingsStore.DeviceTriggers]
+        triggers: [String: SettingsStore.DeviceTriggers],
+        tempoControllers: [String: Set<UInt8>] = [:]
     ) {
         lock.withLock {
             if self.learningTarget?.id != learningTarget?.id { submittedLearnID = nil }
             self.disabledSources = disabledSources
             self.learningTarget = learningTarget
             self.triggers = triggers
+            self.tempoControllers = tempoControllers
         }
     }
 
@@ -101,6 +145,19 @@ final class RecordingMIDIInput: @unchecked Sendable {
                     return
                 }
             }
+            if let armedHostTime = waiting?.armedHostTime, time >= armedHostTime {
+                switch event {
+                case .controlChange(_, let controller, let value):
+                    if tempoControllers[source]?.contains(controller) != true {
+                        waiting?.buffer(controller: controller, value: value, source: source)
+                    }
+                case .noteOn(_, let note, let velocity):
+                    if velocity > 0, let waiting, waiting.exclusions[source]?.notes.contains(note) != true {
+                        beginRecording(from: waiting, at: time, publish: publish)
+                    }
+                default: break
+                }
+            }
             active?.capture.append(event, hostTime: time, source: source)
         }
     }
@@ -112,7 +169,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
             switch control {
             case .start(let date): start(at: time, date: date, publish: publish)
             case .stop(let sessionID):
-                guard sessionID == nil || active?.start.id == sessionID else { return }
+                guard sessionID == nil || (active?.start.id ?? waiting?.id) == sessionID else { return }
                 stop(at: time, publish: publish)
             }
         }
@@ -128,6 +185,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
     func finishForTermination() -> [Stop] {
         lock.withLock {
             isShuttingDown = true
+            waiting = nil
             active = nil
             let stopped = pendingStops
             pendingStops = []
@@ -137,16 +195,60 @@ final class RecordingMIDIInput: @unchecked Sendable {
 
     // Called only under lock.
     private func start(at time: UInt64, date: Date, publish: (Result) -> Void) {
-        guard active == nil, time >= lastStopHostTime,
+        guard active == nil, waiting == nil, time >= lastStopHostTime,
               let track = template.tracks.first else { return }
-        let start = Start(hostTime: time, date: date, template: template)
-        let exclusions = triggers.mapValues { RecordingExclusions(triggers: $0) }
+        let id = UUID()
+        let exclusions = snapshotExclusions()
+        if template.recordingStartMode == .firstNote {
+            waiting = Waiting(id: id, armedHostTime: time, template: template, exclusions: exclusions)
+            publish(.waiting(id: id, template: template))
+            return
+        }
+        let start = Start(id: id, hostTime: time, date: date, template: template)
         active = Active(start: start, capture: RecordingCapture(startHostTime: time, track: track, exclusions: exclusions))
         publish(.started(start))
     }
 
+    // Called only under lock. Seed every device at the shared origin before the triggering note is appended.
+    private func beginRecording(from waiting: Waiting, at time: UInt64, publish: (Result) -> Void) {
+        guard let track = waiting.template.tracks.first else { return }
+        let start = Start(id: waiting.id, hostTime: time, date: now(), template: waiting.template)
+        var capture = RecordingCapture(startHostTime: time, track: track, exclusions: waiting.exclusions)
+        for (source, controllers) in waiting.controllers where !disabledSources.contains(source) {
+            let liveExclusions = exclusions(for: source)
+            // Preserve the arrival order of the last values, including related CC sequences.
+            for (controller, buffered) in controllers.sorted(by: { $0.value.order < $1.value.order })
+            where RecordingExclusions.recordsController(controller, excluding: liveExclusions) {
+                capture.append(.controlChange(channel: 0, controller: controller, value: buffered.value),
+                               hostTime: time, source: source)
+            }
+        }
+        self.waiting = nil
+        active = Active(start: start, capture: capture)
+        publish(.started(start))
+    }
+
+    private func snapshotExclusions() -> [String: RecordingExclusions] {
+        var result = triggers.mapValues { RecordingExclusions(triggers: $0) }
+        for (source, controllers) in tempoControllers {
+            result[source, default: RecordingExclusions(triggers: .init())].controllers.formUnion(controllers)
+        }
+        return result
+    }
+
+    private func exclusions(for source: String) -> RecordingExclusions {
+        RecordingExclusions(triggers: triggers[source] ?? .init(), tempoControllers: tempoControllers[source] ?? [])
+    }
+
     // Detach the old buffer before the next input can acquire the lock.
     private func stop(at time: UInt64, publish: (Result) -> Void) {
+        if let waiting {
+            guard time >= waiting.armedHostTime else { return }
+            self.waiting = nil
+            lastStopHostTime = time
+            publish(.cancelledWaiting(waiting.id))
+            return
+        }
         guard let finished = active, time >= finished.start.hostTime else { return }
         active = nil
         lastStopHostTime = time

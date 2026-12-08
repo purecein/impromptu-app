@@ -13,6 +13,10 @@ struct RecordingExclusions {
             }
         }
     }
+
+    static func recordsController(_ controller: UInt8, excluding exclusions: Self?) -> Bool {
+        controller != 0 && controller != 32 && exclusions?.controllers.contains(controller) != true
+    }
 }
 
 /// Value-only recording path. Its live instance is owned by RecordingMIDIInput under the lock.
@@ -43,7 +47,7 @@ struct RecordingCapture {
             guard excluded?.notes.contains(note) != true else { return }
             normalized = .noteOff(channel: channel, note: note)
         case .controlChange(_, let controller, let value):
-            guard controller != 0, controller != 32, excluded?.controllers.contains(controller) != true else { return }
+            guard RecordingExclusions.recordsController(controller, excluding: excluded) else { return }
             normalized = .controlChange(channel: channel, controller: controller, value: value)
         case .pitchBend(_, let value):
             normalized = .pitchBend(channel: channel, value: value)
