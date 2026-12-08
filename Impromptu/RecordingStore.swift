@@ -1,50 +1,79 @@
 import Foundation
 import AppKit
+import Combine
+import Observation
 
 /// 레코딩 상태 관리 + 저장된/미저장 항목 목록을 담당.
-/// addEvent()는 MIDI 스레드에서 호출 가능, 나머지는 메인 스레드 전용.
+/// MIDI 입력은 락으로 보호된 캡처에 기록하고, 완료된 전환을 메인 큐에서 반영한다.
+@MainActor
 final class RecordingStore: ObservableObject {
     @Published private(set) var items: [RecordingItem] = []
     @Published private(set) var isRecording = false
     @Published var showBPMSheet = false
 
     private(set) var pendingSaveItemID: UUID?
+    private(set) var currentTemplateID: UUID
+    let session: RecordingSession
 
     private weak var settings:    SettingsStore?
-    weak var audioEngine: AudioEngine?
+    private let templateManager: TemplateManager
+    private let directoryOverride: URL?
+    private let saveModeOverride: SettingsStore.SaveMode?
+    private var unsavedBPM: [UUID: Int] = [:]
+    private let input: RecordingMIDIInput
+    private var routingSubscription: AnyCancellable?
+    private var isShuttingDown = false
+    private(set) var activeRecordingID: UUID?
 
-    /// 현재 설정의 기본 BPM (뷰에서 initialBPM으로 사용)
-    var defaultBPM: Int { settings?.defaultBPM ?? 120 }
+    /// 재시도할 때도 해당 녹음의 세션 BPM을 사용한다.
+    var defaultBPM: Int { pendingSaveItemID.flatMap { unsavedBPM[$0] } ?? session.effectiveTempo }
 
-    // 인플라이트 데이터 — MIDI 스레드에서 접근하므로 lock으로 보호
-    private var inFlightTracks:  [String: [TimedMIDIEvent]] = [:]
-    private var activeNotes:     [String: Set<NoteKey>]     = [:]
-    private var recordingFlag    = false
-    private var startProgram:    Int    = 0   // 레코딩 시작 시점 악기 번호 (PC 주입용)
-    private let lock             = NSLock()
-    private var recordingStartTime: UInt64 = 0
-
-    // 정지 시점에 캡처된 악기 정보 — savePending()에서 메타 이벤트로 기록
-    private var capturedInstrumentName: String = ""
-    private var capturedSoundFontTag:   String = ""
-
-    /// Note-off 삽입에 사용하는 채널+노트 식별자
-    private struct NoteKey: Hashable {
-        let channel: UInt8
-        let note:    UInt8
+    private var saveDirectory: URL {
+        directoryOverride ?? settings?.saveDirectory ?? MIDIFileWriter.savesDirectory()
     }
 
-    init(settings: SettingsStore) {
+    private var savesAutomatically: Bool { (saveModeOverride ?? settings?.saveMode) == .auto }
+
+    init(
+        templateManager: TemplateManager,
+        settings: SettingsStore? = nil,
+        saveDirectory: URL? = nil,
+        saveMode: SettingsStore.SaveMode? = nil,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        let initial = templateManager.getDefault()
+        input = RecordingMIDIInput(template: initial, now: now)
+        currentTemplateID = initial.id
+        session = RecordingSession(template: initial)
+        self.templateManager = templateManager
         self.settings = settings
+        directoryOverride = saveDirectory
+        saveModeOverride = saveMode
+        observeTemplates()
+        if let settings {
+            routingSubscription = settings.$disabledSources.combineLatest(settings.$learningTarget, settings.$deviceTriggers)
+                .sink { [weak self] disabledSources, learningTarget, triggers in
+                    self?.updateMIDIRouting(disabledSources: disabledSources, learningTarget: learningTarget, triggers: triggers)
+                }
+        }
         scanDiskFiles()
+    }
+
+    private func observeTemplates() {
+        let templates = withObservationTracking {
+            templateManager.templates
+        } onChange: { [weak self] in
+            // The macOS 14 callback is leading-edge. Read the committed values on main.
+            DispatchQueue.main.async { self?.observeTemplates() }
+        }
+        input.updateTemplates(templates)
     }
 
     // MARK: - Disk scan
 
     func scanDiskFiles() {
-        let dir = settings?.saveDirectory ?? MIDIFileWriter.savesDirectory()
         guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: [.creationDateKey],
+            at: saveDirectory, includingPropertiesForKeys: [.creationDateKey],
             options: .skipsHiddenFiles
         ) else { return }
 
@@ -60,122 +89,99 @@ final class RecordingStore: ObservableObject {
         if added { items.sort { $0.date > $1.date } }
     }
 
-    // MARK: - Recording control (메인 스레드 전용)
+    // MARK: - Recording control
 
-    func toggleRecording() { isRecording ? stopRecording() : startRecording() }
-
-    func startRecording() {
-        // 현재 악기 번호를 메인 스레드에서 안전하게 읽은 뒤 lock 안으로 전달
-        let prog = audioEngine?.currentProgram ?? 0
-        let now  = mach_absolute_time()
-        lock.lock()
-        inFlightTracks     = [:]
-        activeNotes        = [:]
-        startProgram       = prog
-        recordingStartTime = now
-        recordingFlag      = true   // recordingFlag는 다른 값 세팅 후 마지막에 set
-        lock.unlock()
-        isRecording = true
-        playRecordingSound(start: true)
+    func performRecordingAction(displayedSessionID: UUID?) {
+        if let displayedSessionID {
+            input.control(.stop(sessionID: displayedSessionID), hostTime: nil, publish: enqueue)
+        } else {
+            startRecording()
+        }
     }
 
-    func stopRecording() {
-        let stopHostTime = mach_absolute_time()
-        lock.lock()
-        recordingFlag = false
-        var tracks = inFlightTracks
-        let notes  = activeNotes
-        inFlightTracks = [:]
-        activeNotes    = [:]
-        lock.unlock()
-        isRecording = false
-        playRecordingSound(start: false)
+    func startRecording(hostTime: UInt64? = nil, startedAt: Date = Date()) {
+        input.updateTemplates(templateManager.templates)
+        input.control(.start(startedAt), hostTime: hostTime, publish: enqueue)
+    }
 
-        // 정지 시점의 악기 상태 캡처 (savePending에서 메타 이벤트로 저장)
-        captureInstrumentState()
+    func stopRecording(hostTime: UInt64? = nil) {
+        input.control(.stop(sessionID: nil), hostTime: hostTime, publish: enqueue)
+    }
 
-        // 아직 열려 있는 Note On → Note Off 삽입
-        for (source, noteSet) in notes {
-            for key in noteSet {
-                tracks[source, default: []].append(
-                    TimedMIDIEvent(
-                        event:    .noteOff(channel: key.channel, note: key.note),
-                        hostTime: stopHostTime
-                    )
-                )
+    nonisolated func receiveMIDI(
+        _ event: MIDIEvent, hostTime: UInt64, source: String, play: (MIDIEvent) -> Void = { _ in }
+    ) {
+        input.receive(event, hostTime: hostTime, source: source, play: play, publish: enqueue)
+    }
+
+    nonisolated func updateMIDIRouting(
+        disabledSources: Set<String>,
+        learningTarget: SettingsStore.LearningTarget?,
+        triggers: [String: SettingsStore.DeviceTriggers]
+    ) {
+        input.updateRouting(disabledSources: disabledSources, learningTarget: learningTarget, triggers: triggers)
+    }
+
+    private nonisolated func enqueue(_ result: RecordingMIDIInput.Result) {
+        DispatchQueue.main.async { [weak self] in self?.apply(result) }
+    }
+
+    private func apply(_ result: RecordingMIDIInput.Result) {
+        guard !isShuttingDown else { return }
+        switch result {
+        case .started(let start):
+            activeRecordingID = start.id
+            currentTemplateID = start.template.id
+            session.start(template: start.template, at: start.date)
+            isRecording = true
+            playRecordingSound(start: true)
+        case .stopped(let id):
+            guard let stop = input.takeStoppedRecording(id: id) else { return }
+            if activeRecordingID == id {
+                activeRecordingID = nil
+                session.stop()
+                isRecording = false
+                playRecordingSound(start: false)
             }
+            storeFinishedRecording(stop, automatically: savesAutomatically)
+        case .learned(let trigger, let target):
+            settings?.learnTrigger(trigger, for: target)
         }
+    }
 
+    private func storeFinishedRecording(_ stop: RecordingMIDIInput.Stop, automatically: Bool) {
+        let tracks = stop.capture.finishedTracks(stopHostTime: stop.hostTime)
         guard !tracks.isEmpty else { return }
 
         let item = RecordingItem(
-            date: Date(),
-            state: .unsaved(tracks: tracks, startHostTime: recordingStartTime),
-            fileInfo: MIDIFileInfo(
-                instrumentName: capturedInstrumentName,
-                soundFontName:  capturedSoundFontTag
-            )
+            date: stop.date,
+            state: .unsaved(tracks: tracks, startHostTime: stop.start.hostTime),
+            fileInfo: stop.fileInfo
         )
+        let bpm = stop.start.template.tempo.bpm
+        unsavedBPM[item.id] = bpm
         items.insert(item, at: 0)
-        pendingSaveItemID = item.id
-
-        // 자동 저장 모드이면 다이얼로그 없이 바로 저장
-        if settings?.saveMode == .auto {
-            savePending(bpm: settings?.defaultBPM ?? 120)
+        if automatically {
+            save(itemID: item.id, bpm: bpm)
         } else {
-            showBPMSheet = true
+            retrySave(itemID: item.id)
         }
     }
 
-    // MARK: - Event capture (MIDI 스레드 안전)
-
-    func addEvent(_ event: MIDIEvent, hostTime: UInt64, source: String) {
-        lock.lock()
-        guard recordingFlag else { lock.unlock(); return }
-
-        // 소스의 첫 이벤트 시 레코딩 시작 시점의 Program Change 삽입
-        // DAW에서 열면 채널 0에 악기가 자동 지정됨
-        if inFlightTracks[source] == nil {
-            inFlightTracks[source] = [
-                TimedMIDIEvent(
-                    event: .programChange(channel: 0,
-                                          program: UInt8(clamping: startProgram)),
-                    hostTime: recordingStartTime
-                )
-            ]
-        }
-
-        inFlightTracks[source]!.append(
-            TimedMIDIEvent(event: event, hostTime: hostTime)
-        )
-        // 활성 노트 추적 (Note Off 자동 삽입에 필요)
-        switch event {
-        case .noteOn(let ch, let note, let vel) where vel > 0:
-            activeNotes[source, default: []].insert(NoteKey(channel: ch, note: note))
-        case .noteOn(let ch, let note, _):
-            activeNotes[source, default: []].remove(NoteKey(channel: ch, note: note))
-        case .noteOff(let ch, let note):
-            activeNotes[source, default: []].remove(NoteKey(channel: ch, note: note))
-        default:
-            break
-        }
-        lock.unlock()
-    }
-
-    // MARK: - Discard (앱 종료 시 미저장 데이터 정리)
-
-    /// 레코딩 중이면 저장 없이 즉시 폐기. 앱 종료 시 호출.
-    func discardRecording() {
-        lock.lock()
-        recordingFlag  = false
-        inFlightTracks = [:]
-        activeNotes    = [:]
-        lock.unlock()
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.isRecording        = false
-            self.showBPMSheet       = false
-            self.pendingSaveItemID  = nil
+    /// 앱 종료 전에 정지가 확정된 자동 저장 테이크를 동기 저장한다.
+    func prepareForTermination() {
+        guard !isShuttingDown else { return }
+        isShuttingDown = true
+        let stopped = input.finishForTermination()
+        if activeRecordingID != nil { session.stop() }
+        activeRecordingID = nil
+        isRecording = false
+        cancelSave()
+        if savesAutomatically {
+            for stop in stopped { storeFinishedRecording(stop, automatically: true) }
+        } else {
+            items.removeAll { !$0.isSaved }
+            unsavedBPM.removeAll()
         }
     }
 
@@ -184,20 +190,25 @@ final class RecordingStore: ObservableObject {
     func savePending(bpm: Int) {
         defer { pendingSaveItemID = nil; showBPMSheet = false }
 
-        guard let id  = pendingSaveItemID,
-              let idx = items.firstIndex(where: { $0.id == id }),
+        guard let id = pendingSaveItemID else { return }
+        save(itemID: id, bpm: bpm)
+    }
+
+    private func save(itemID id: UUID, bpm: Int) {
+        guard let idx = items.firstIndex(where: { $0.id == id }),
               case .unsaved(let tracks, let startTime) = items[idx].state else { return }
 
-        let saveDir = settings?.saveDirectory ?? MIDIFileWriter.savesDirectory()
+        let info = items[idx].fileInfo
         do {
             let urls = try MIDIFileWriter.save(
                 tracks: tracks, startHostTime: startTime,
-                bpm: bpm, date: items[idx].date, directory: saveDir,
-                instrumentName: capturedInstrumentName,
-                soundFontTag:   capturedSoundFontTag
+                bpm: bpm, date: items[idx].date, directory: saveDirectory,
+                instrumentName: info.instrumentName,
+                soundFontTag:   info.soundFontName
             )
             let duration = RecordingItem.computeDuration(tracks: tracks, startHostTime: startTime)
             items[idx].state = .saved(urls: urls, bpm: bpm, duration: duration)
+            unsavedBPM.removeValue(forKey: id)
         } catch {
             print("[RecordingStore] 저장 실패: \(error)")
         }
@@ -206,7 +217,7 @@ final class RecordingStore: ObservableObject {
     func cancelSave() { pendingSaveItemID = nil; showBPMSheet = false }
 
     func retrySave(itemID: UUID) {
-        guard items.contains(where: { $0.id == itemID && !$0.isSaved }) else { return }
+        guard pendingSaveItemID == nil, !showBPMSheet, items.contains(where: { $0.id == itemID && !$0.isSaved }) else { return }
         pendingSaveItemID = itemID
         showBPMSheet = true
     }
@@ -235,31 +246,15 @@ final class RecordingStore: ObservableObject {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         for url in items[idx].savedURLs { try? FileManager.default.removeItem(at: url) }
         items.remove(at: idx)
+        unsavedBPM.removeValue(forKey: id)
     }
 
     // MARK: - Instrument state capture
 
-    /// 레코딩 정지 시점에 AudioEngine의 악기 상태를 캡처.
-    /// 이후 savePending()에서 MIDI 파일 메타 이벤트로 기록됨.
-    private func captureInstrumentState() {
-        guard let engine = audioEngine else {
-            capturedInstrumentName = ""
-            capturedSoundFontTag   = ""
-            return
-        }
-
-        // GM 악기명 (DLS 모드에서도 program 번호로 결정)
-        let program = engine.currentProgram
-        capturedInstrumentName = InstrumentList.all.first(where: { $0.id == program })?.name ?? ""
-
-        // 사운드폰트 태그
-        if engine.isFallbackMode {
-            capturedSoundFontTag = "DLS:System"  // macOS 내장 DLS 식별자
-        } else if let sf = engine.selectedSoundFont {
-            capturedSoundFontTag = "SF2:\(sf.displayName)"
-        } else {
-            capturedSoundFontTag = ""
-        }
+    nonisolated func updateInstrumentState(program: Int, isFallbackMode: Bool, soundFontName: String?) {
+        let name = InstrumentList.all.first(where: { $0.id == program })?.name ?? ""
+        let tag = isFallbackMode ? "DLS:System" : soundFontName.map { "SF2:\($0)" } ?? ""
+        input.updateFileInfo(MIDIFileInfo(instrumentName: name, soundFontName: tag))
     }
 
     // MARK: - Sound feedback

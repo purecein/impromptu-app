@@ -123,8 +123,6 @@ struct SettingsView: View {
         let key        = MIDIManager.normalizedName(displayName)
         let isEnabled  = !settings.disabledSources.contains(key)
         let triggers   = settings.deviceTriggers[key]
-        let learnStart = SettingsStore.LearningTarget(sourceName: key, role: .start)
-        let learnStop  = SettingsStore.LearningTarget(sourceName: key, role: .stop)
 
         VStack(alignment: .leading, spacing: 8) {
             Toggle(displayName, isOn: enabledBinding(for: key))
@@ -134,7 +132,7 @@ struct SettingsView: View {
                 TriggerRow(
                     label:      String(localized: "settings.midi.trigger.start"),
                     trigger:    triggers?.start,
-                    isLearning: settings.learningTarget == learnStart,
+                    isLearning: settings.isLearning(source: key, role: .start),
                     onLearn:    { settings.startLearning(source: key, role: .start) },
                     onCancel:   { settings.cancelLearning() },
                     onClear:    { settings.clearTrigger(source: key, role: .start) }
@@ -144,7 +142,7 @@ struct SettingsView: View {
                 TriggerRow(
                     label:      String(localized: "settings.midi.trigger.stop"),
                     trigger:    triggers?.stop,
-                    isLearning: settings.learningTarget == learnStop,
+                    isLearning: settings.isLearning(source: key, role: .stop),
                     onLearn:    { settings.startLearning(source: key, role: .stop) },
                     onCancel:   { settings.cancelLearning() },
                     onClear:    { settings.clearTrigger(source: key, role: .stop) }

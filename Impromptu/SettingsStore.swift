@@ -50,8 +50,8 @@ final class SettingsStore: ObservableObject {
     }
 
     /// CC 또는 Note 기반 트리거 이벤트
-    struct TriggerEvent: Codable, Equatable {
-        enum Kind: String, Codable { case note, cc }
+    struct TriggerEvent: Codable, Equatable, Sendable {
+        enum Kind: String, Codable, Sendable { case note, cc }
         let kind:   Kind
         let number: UInt8
 
@@ -75,8 +75,9 @@ final class SettingsStore: ObservableObject {
     }
 
     /// MIDI Learn 대상 (장치 + 역할)
-    struct LearningTarget: Equatable {
-        enum Role: Equatable { case start, stop }
+    struct LearningTarget: Equatable, Sendable {
+        enum Role: Equatable, Sendable { case start, stop }
+        let id = UUID()
         let sourceName: String
         let role:       Role
     }
@@ -97,7 +98,12 @@ final class SettingsStore: ObservableObject {
 
     // MARK: - Init
 
-    init() { load() }
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        load()
+    }
 
     // MARK: - Trigger API (AppServices에서 호출)
 
@@ -126,29 +132,25 @@ final class SettingsStore: ObservableObject {
 
     // MARK: - MIDI Learn API
 
+    func isLearning(source: String, role: LearningTarget.Role) -> Bool {
+        learningTarget?.sourceName == source && learningTarget?.role == role
+    }
+
     func startLearning(source: String, role: LearningTarget.Role) {
         learningTarget = LearningTarget(sourceName: source, role: role)
     }
 
     func cancelLearning() { learningTarget = nil }
 
-    /// Learn 중 수신된 이벤트로 트리거를 설정.
-    /// learningTarget의 sourceName과 일치하는 이벤트만 수락.
-    func learnTrigger(from event: MIDIEvent, source: String) {
-        guard let target = learningTarget, target.sourceName == source else { return }
-        let te: TriggerEvent
-        switch event {
-        case .noteOn(_, let note, let vel) where vel > 0:
-            te = TriggerEvent(kind: .note, number: note)
-        case .controlChange(_, let cc, let val) where val > 0:
-            te = TriggerEvent(kind: .cc, number: cc)
-        default:
-            return   // noteOff·pitchBend 등 → Learn 모드 유지
-        }
+    /// Apply only to the request that was active when the callback classified the input.
+    @MainActor
+    func learnTrigger(_ trigger: TriggerEvent, for target: LearningTarget) {
+        guard learningTarget?.id == target.id else { return }
+        let source = target.sourceName
         var triggers = deviceTriggers[source] ?? DeviceTriggers()
         switch target.role {
-        case .start: triggers.start = te
-        case .stop:  triggers.stop  = te
+        case .start: triggers.start = trigger
+        case .stop:  triggers.stop  = trigger
         }
         deviceTriggers[source] = triggers
         learningTarget = nil
@@ -174,48 +176,48 @@ final class SettingsStore: ObservableObject {
 
     func persist() {
         if let data = try? JSONEncoder().encode(Array(disabledSources)) {
-            UserDefaults.standard.set(data, forKey: Keys.disabledSources)
+            defaults.set(data, forKey: Keys.disabledSources)
         }
         if let data = try? JSONEncoder().encode(deviceTriggers) {
-            UserDefaults.standard.set(data, forKey: Keys.deviceTriggers)
+            defaults.set(data, forKey: Keys.deviceTriggers)
         }
-        UserDefaults.standard.set(outputDeviceUID,    forKey: Keys.outputDeviceUID)
-        UserDefaults.standard.set(saveMode.rawValue,  forKey: Keys.saveMode)
-        UserDefaults.standard.set(saveDirectory.path, forKey: Keys.saveDirectory)
-        UserDefaults.standard.set(playRecordingSound, forKey: Keys.playRecordingSound)
-        UserDefaults.standard.set(defaultBPM,         forKey: Keys.defaultBPM)
+        defaults.set(outputDeviceUID,    forKey: Keys.outputDeviceUID)
+        defaults.set(saveMode.rawValue,  forKey: Keys.saveMode)
+        defaults.set(saveDirectory.path, forKey: Keys.saveDirectory)
+        defaults.set(playRecordingSound, forKey: Keys.playRecordingSound)
+        defaults.set(defaultBPM,         forKey: Keys.defaultBPM)
     }
 
     private func load() {
-        if let data = UserDefaults.standard.data(forKey: Keys.disabledSources),
+        if let data = defaults.data(forKey: Keys.disabledSources),
            let arr  = try? JSONDecoder().decode([String].self, from: data) {
             disabledSources = Set(arr)
         }
 
         // 신규 장치별 트리거
-        if let data = UserDefaults.standard.data(forKey: Keys.deviceTriggers),
+        if let data = defaults.data(forKey: Keys.deviceTriggers),
            let dict = try? JSONDecoder().decode([String: DeviceTriggers].self, from: data) {
             deviceTriggers = dict
         }
 
         // 구 단일 트리거 마이그레이션 — 장치 매핑 불가이므로 조용히 삭제
         if deviceTriggers.isEmpty,
-           UserDefaults.standard.object(forKey: Keys.legacyTrigger) != nil {
-            UserDefaults.standard.removeObject(forKey: Keys.legacyTrigger)
+           defaults.object(forKey: Keys.legacyTrigger) != nil {
+            defaults.removeObject(forKey: Keys.legacyTrigger)
         }
 
-        outputDeviceUID = UserDefaults.standard.string(forKey: Keys.outputDeviceUID) ?? ""
-        if let raw  = UserDefaults.standard.string(forKey: Keys.saveMode),
+        outputDeviceUID = defaults.string(forKey: Keys.outputDeviceUID) ?? ""
+        if let raw  = defaults.string(forKey: Keys.saveMode),
            let mode = SaveMode(rawValue: raw) { saveMode = mode }
-        if let path = UserDefaults.standard.string(forKey: Keys.saveDirectory) {
+        if let path = defaults.string(forKey: Keys.saveDirectory) {
             saveDirectory = URL(fileURLWithPath: path)
         }
         // 저장된 값이 있으면 사용, 없으면 기본값(true) 유지
-        if UserDefaults.standard.object(forKey: Keys.playRecordingSound) != nil {
-            playRecordingSound = UserDefaults.standard.bool(forKey: Keys.playRecordingSound)
+        if defaults.object(forKey: Keys.playRecordingSound) != nil {
+            playRecordingSound = defaults.bool(forKey: Keys.playRecordingSound)
         }
-        if UserDefaults.standard.object(forKey: Keys.defaultBPM) != nil {
-            let saved = UserDefaults.standard.integer(forKey: Keys.defaultBPM)
+        if defaults.object(forKey: Keys.defaultBPM) != nil {
+            let saved = defaults.integer(forKey: Keys.defaultBPM)
             defaultBPM = max(20, min(300, saved))
         }
     }

@@ -24,21 +24,33 @@ struct MIDIFileWriter {
         let isMultiDevice = tracks.count > 1
         var savedURLs: [URL] = []
 
-        for (sourceName, events) in tracks {
-            let filename = isMultiDevice
-                ? "Impromptu_\(dateStr)_\(sourceName).mid"
-                : "Impromptu_\(dateStr).mid"
-            let url = dir.appendingPathComponent(filename)
+        for (sourceName, events) in tracks.sorted(by: { $0.key < $1.key }) {
+            let stem = isMultiDevice ? "Impromptu_\(dateStr)_\(sourceName)" : "Impromptu_\(dateStr)"
             let data = buildSMF(
                 events: events, startHostTime: startHostTime, bpm: bpm,
                 instrumentName: instrumentName, soundFontTag: soundFontTag)
-            try data.write(to: url)
-            savedURLs.append(url)
+            var number = 1
+            while true {
+                let suffix = number == 1 ? "" : "_\(number)"
+                let url = dir.appendingPathComponent("\(stem)\(suffix).mid")
+                do {
+                    try data.write(to: url, options: .withoutOverwriting)
+                    savedURLs.append(url)
+                    break
+                } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                    number += 1
+                }
+            }
         }
         return savedURLs
     }
 
     // MARK: - SMF Builder
+
+    static func inPlaybackOrder(_ events: [TimedMIDIEvent]) -> [TimedMIDIEvent] {
+        // Swift's stable sort keeps arrival order for equal host timestamps.
+        events.sorted { $0.hostTime < $1.hostTime }
+    }
 
     static func buildSMF(
         events: [TimedMIDIEvent],
@@ -47,7 +59,7 @@ struct MIDIFileWriter {
         instrumentName: String = "",
         soundFontTag: String = ""
     ) -> Data {
-        let sorted = events.sorted { $0.hostTime < $1.hostTime }
+        let sorted = inPlaybackOrder(events)
 
         var timebase = mach_timebase_info_data_t()
         mach_timebase_info(&timebase)
@@ -75,15 +87,15 @@ struct MIDIFileWriter {
             track += metaEvent(type: 0x01, text: soundFontTag)
         }
 
-        var prevHostTime = startHostTime
+        var previousTick: UInt32 = 0
         for te in sorted {
-            let deltaHostTime = te.hostTime > prevHostTime ? te.hostTime - prevHostTime : 0
-            let deltaNs = Double(deltaHostTime) * Double(timebase.numer) / Double(timebase.denom)
-            let deltaTicks = UInt32(deltaNs / nsPerTick)
-            prevHostTime = te.hostTime
+            let elapsed = te.hostTime > startHostTime ? te.hostTime - startHostTime : 0
+            let elapsedNs = Double(elapsed) * Double(timebase.numer) / Double(timebase.denom)
+            let tick = UInt32(min(elapsedNs / nsPerTick, Double(UInt32.max)))
 
-            track += vlq(deltaTicks)
+            track += vlq(tick - previousTick)
             track += midiBytes(for: te.event)
+            previousTick = tick
         }
 
         // End of Track (delta = 0)

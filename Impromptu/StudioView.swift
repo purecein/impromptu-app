@@ -150,8 +150,8 @@ struct StudioView: View {
             }
 
             // 레코딩 버튼 (시각적 토글 — ⌘R 시작, ⌘. 종료)
-            Button {
-                recordingStore.toggleRecording()
+            Button { [sessionID = recordingStore.activeRecordingID] in
+                recordingStore.performRecordingAction(displayedSessionID: sessionID)
             } label: {
                 Label(
                     recordingStore.isRecording ? "studio.button.record_stop" : "studio.button.record_start",

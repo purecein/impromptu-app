@@ -9,7 +9,7 @@
 | 1 | 최소 macOS 14 전환 · 기준선 | 0 | PASS | AC-1.1 PASS (경고 2종 = 기준), AC-1.2 PASS, AC-1.3 PASS (M-1.1 사용자 확인) |
 | 2 | 템플릿 모델 · TemplateManager | 1 | PASS | AC-2.1~2.3 PASS (xcodebuild test 11/11, Claude 실행), AC-2.4 PASS. 설계서 liveScoreMode enum 반영 |
 | 3 | 템플릿 화면 · 편집기 규칙 | 2 | PASS | AC-3.1~3.5 PASS (UT 21/21, 접근성 조작 관찰). 결함 2건(v2.0 배지, 기본 지정 토글) 재위임 1회로 수정 |
-| 4 ● | RecordingSession · 녹음 경로 정리 | 2 | 대기 | |
+| 4 ● | RecordingSession · 녹음 경로 정리 | 2 | PASS | AC-4.1~4.3 PASS (UT 42/42), Level 3 PASS (리뷰 4회, 수정 위임 3회), AC-4.4 PASS (IAC 2버스, 간격 485틱, Logic 확인) |
 | 5 | 스튜디오 재편 · 템플릿 선택기 · 메뉴바 | 3, 4 | 대기 | |
 | 6 | 첫 노트 감지 | 4, 5 | 대기 | |
 | 7 | 메트로놈 · 마디 정렬 · 볼륨 | 6 | 대기 | |
@@ -30,3 +30,13 @@
 | AC-0.1 | PASS | 2026-12-07 `codex:codex-rescue`로 위임 · 완료 대기 · 결과 수신 · `--resume` 세션 재사용 확인, 저장소 무변경 |
 | AC-0.2 | PASS | `feature/v1.5` 로컬 · origin 모두 없음, `origin/v2.0` = `f1b1ef3` = 태그 `v1.0.1` (2026-12-07 push, `git ls-remote` 확인) |
 | AC-0.3 | PASS | 6개 파일 모두 있음, 규칙 파일 간 중복 정리. 설계서 §9 ↔ PHASES.md 각 Phase `참조:` 줄의 "설계서 단계 N"으로 연결 (재판정 2026-12-07) |
+
+## 알려진 문제
+
+| 출처 | 심각도 | 내용 | 처리 |
+|------|--------|------|------|
+| Phase 4 (F5) | Medium | 표시 이름의 마지막 토큰이 같은 MIDI 장치는 한 소스로 합쳐져 한 파일에 기록된다 (v1.0부터) | MIDIManager 변경 시 검토 (Phase 11 후보) |
+| Phase 4 (R5) | Medium | 여러 기기 저장 중 일부 실패 후 재시도하면 앞서 쓴 파일이 번호 접미사로 중복 생성될 수 있다 | 보류 |
+| Phase 4 | Medium | 템플릿 편집 직후(메인 반영 전) MIDI로 녹음을 시작하면 직전 템플릿 스냅샷을 쓸 수 있다 | Phase 5 (템플릿 선택) 때 재검토 |
+| Phase 4 | Low | 정지 처리 뒤 늦게 도착한 정지 이전 타임스탬프 입력은 버린다 (v1.0과 같은 정책) | 수용 |
+| v1.0부터 (§4.6) | High | 사운드폰트가 GeneralUser GS일 때 녹음 중 두 기기에서 노트가 들어오면 CoreAudio 렌더 스레드에서 EXC_BAD_ACCESS로 종료. 1.0.1에서도 재현, 내장 DLS에서는 재현 안 됨 (2026-12-08 IAC 시험) | 설계서 §4.6 "대책 없음" 결정. Phase 9에서 기본 DLS 전환 |

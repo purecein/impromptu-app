@@ -19,8 +19,8 @@ struct AppMenu: View {
 
         Divider()
 
-        Button(recordingStore.isRecording ? "menubar.button.record_stop" : "menubar.button.record_start") {
-            recordingStore.toggleRecording()
+        Button(recordingStore.isRecording ? "menubar.button.record_stop" : "menubar.button.record_start") { [sessionID = recordingStore.activeRecordingID] in
+            recordingStore.performRecordingAction(displayedSessionID: sessionID)
         }
         .keyboardShortcut("r", modifiers: .command)
         .disabled(!hasActiveSources && !recordingStore.isRecording)

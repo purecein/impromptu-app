@@ -7,13 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A1000001000000000000EA04 /* TemplateDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA16 /* TemplateDraft.swift */; };
-		A1000001000000000000EA05 /* TemplateSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA17 /* TemplateSettingsView.swift */; };
-		A1000001000000000000EA06 /* TemplateEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA18 /* TemplateEditorView.swift */; };
-		A1000001000000000000EA07 /* TemplateEditorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA19 /* TemplateEditorTests.swift */; };
-		A1000001000000000000EA01 /* Template.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA11 /* Template.swift */; };
-		A1000001000000000000EA02 /* TemplateManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA12 /* TemplateManager.swift */; };
-		A1000001000000000000EA03 /* TemplateManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA13 /* TemplateManagerTests.swift */; };
 		A1000001000000000000E6F1 /* ImpromptuApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E5F1 /* ImpromptuApp.swift */; };
 		A1000001000000000000E6F2 /* AppMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E5F2 /* AppMenu.swift */; };
 		A1000001000000000000E6F3 /* StudioView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E5F3 /* StudioView.swift */; };
@@ -40,6 +33,17 @@
 		A1000001000000000000E708 /* ScoreWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E609 /* ScoreWindow.swift */; };
 		A1000001000000000000E709 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E60A /* Assets.xcassets */; };
 		A1000001000000000000E70A /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E60F /* Localizable.strings */; };
+		A1000001000000000000EA01 /* Template.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA11 /* Template.swift */; };
+		A1000001000000000000EA02 /* TemplateManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA12 /* TemplateManager.swift */; };
+		A1000001000000000000EA03 /* TemplateManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA13 /* TemplateManagerTests.swift */; };
+		A1000001000000000000EA04 /* TemplateDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA16 /* TemplateDraft.swift */; };
+		A1000001000000000000EA05 /* TemplateSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA17 /* TemplateSettingsView.swift */; };
+		A1000001000000000000EA06 /* TemplateEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA18 /* TemplateEditorView.swift */; };
+		A1000001000000000000EA07 /* TemplateEditorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA19 /* TemplateEditorTests.swift */; };
+		A1000001000000000000EA08 /* RecordingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA1A /* RecordingSession.swift */; };
+		A1000001000000000000EA09 /* RecordingCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA1B /* RecordingCapture.swift */; };
+		A1000001000000000000EA0A /* RecordingMIDIInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA1C /* RecordingMIDIInput.swift */; };
+		A1000001000000000000EA0B /* RecordingCaptureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA1D /* RecordingCaptureTests.swift */; };
 		AABBCCDD00110011AABBCCEE /* vexflow.js in Resources */ = {isa = PBXBuildFile; fileRef = AABBCCDD00110011AABBCCDD /* vexflow.js */; };
 /* End PBXBuildFile section */
 
@@ -54,14 +58,6 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		A1000001000000000000EA16 /* TemplateDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateDraft.swift; sourceTree = "<group>"; };
-		A1000001000000000000EA17 /* TemplateSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateSettingsView.swift; sourceTree = "<group>"; };
-		A1000001000000000000EA18 /* TemplateEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateEditorView.swift; sourceTree = "<group>"; };
-		A1000001000000000000EA19 /* TemplateEditorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateEditorTests.swift; sourceTree = "<group>"; };
-		A1000001000000000000EA11 /* Template.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Template.swift; sourceTree = "<group>"; };
-		A1000001000000000000EA12 /* TemplateManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateManager.swift; sourceTree = "<group>"; };
-		A1000001000000000000EA13 /* TemplateManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateManagerTests.swift; sourceTree = "<group>"; };
-		A1000001000000000000EA14 /* ImpromptuTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ImpromptuTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1000001000000000000E1F6 /* Impromptu.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Impromptu.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1000001000000000000E5F1 /* ImpromptuApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImpromptuApp.swift; sourceTree = "<group>"; };
 		A1000001000000000000E5F2 /* AppMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppMenu.swift; sourceTree = "<group>"; };
@@ -92,6 +88,18 @@
 		A1000001000000000000E60B /* Shared.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Shared.xcconfig; sourceTree = "<group>"; };
 		A1000001000000000000E60D /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		A1000001000000000000E60E /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/Localizable.strings; sourceTree = "<group>"; };
+		A1000001000000000000EA11 /* Template.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Template.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA12 /* TemplateManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateManager.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA13 /* TemplateManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateManagerTests.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA14 /* ImpromptuTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ImpromptuTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1000001000000000000EA16 /* TemplateDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateDraft.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA17 /* TemplateSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateSettingsView.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA18 /* TemplateEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateEditorView.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA19 /* TemplateEditorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplateEditorTests.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA1A /* RecordingSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingSession.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA1B /* RecordingCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingCapture.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA1C /* RecordingMIDIInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingMIDIInput.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA1D /* RecordingCaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingCaptureTests.swift; sourceTree = "<group>"; };
 		AABBCCDD00110011AABBCCDD /* vexflow.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = vexflow.js; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -145,6 +153,9 @@
 				A1000001000000000000E5FB /* MIDIFileWriter.swift */,
 				A1000001000000000000E5FC /* RecordingItem.swift */,
 				A1000001000000000000E5FD /* RecordingStore.swift */,
+				A1000001000000000000EA1A /* RecordingSession.swift */,
+				A1000001000000000000EA1B /* RecordingCapture.swift */,
+				A1000001000000000000EA1C /* RecordingMIDIInput.swift */,
 				A1000001000000000000E5FE /* BPMSaveSheet.swift */,
 				A1000001000000000000E5FF /* ScheduledMIDIEvent.swift */,
 				A1000001000000000000E600 /* InstrumentList.swift */,
@@ -178,6 +189,7 @@
 			children = (
 				A1000001000000000000EA13 /* TemplateManagerTests.swift */,
 				A1000001000000000000EA19 /* TemplateEditorTests.swift */,
+				A1000001000000000000EA1D /* RecordingCaptureTests.swift */,
 			);
 			path = ImpromptuTests;
 			sourceTree = "<group>";
@@ -291,6 +303,9 @@
 				A1000001000000000000E6FA /* MIDIFileWriter.swift in Sources */,
 				A1000001000000000000E6FB /* RecordingItem.swift in Sources */,
 				A1000001000000000000E6FC /* RecordingStore.swift in Sources */,
+				A1000001000000000000EA08 /* RecordingSession.swift in Sources */,
+				A1000001000000000000EA09 /* RecordingCapture.swift in Sources */,
+				A1000001000000000000EA0A /* RecordingMIDIInput.swift in Sources */,
 				A1000001000000000000E6FD /* BPMSaveSheet.swift in Sources */,
 				A1000001000000000000E6FE /* ScheduledMIDIEvent.swift in Sources */,
 				A1000001000000000000E6FF /* InstrumentList.swift in Sources */,
@@ -312,6 +327,7 @@
 			files = (
 				A1000001000000000000EA03 /* TemplateManagerTests.swift in Sources */,
 				A1000001000000000000EA07 /* TemplateEditorTests.swift in Sources */,
+				A1000001000000000000EA0B /* RecordingCaptureTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

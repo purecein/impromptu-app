@@ -11,18 +11,19 @@ final class AppServices: ObservableObject {
     let sfDownloader = SoundFontDownloadManager()
     let templateManager: TemplateManager
 
-    // RecordingStore는 SettingsStore + AudioEngine 참조가 필요하므로 lazy로 초기화
-    private(set) lazy var recordingStore: RecordingStore = {
-        let store = RecordingStore(settings: self.settings)
-        store.audioEngine = self.audioEngine
-        return store
-    }()
+    let recordingStore: RecordingStore
 
     private var cancellables = Set<AnyCancellable>()
 
     init() {
         // SwiftUI creates AppServices on the main actor at app launch.
-        templateManager = MainActor.assumeIsolated { TemplateManager() }
+        let (templates, store) = MainActor.assumeIsolated { [settings] in
+            let templates = TemplateManager()
+            let store = RecordingStore(templateManager: templates, settings: settings)
+            return (templates, store)
+        }
+        templateManager = templates
+        recordingStore = store
         midiPlayer.audioEngine = audioEngine
 
         // 다운로드 완료 → 사운드폰트 목록 재검색
@@ -39,49 +40,22 @@ final class AppServices: ObservableObject {
             self.audioEngine.refreshSoundFonts()
         }
 
-        midiManager.onMIDIEvent = { [weak self] event, hostTime, sourceName in
-            guard let self else { return }
-
-            // ── MIDI Learn 모드 — 해당 장치의 이벤트만 수락 ─────────────────
-            if let target = self.settings.learningTarget, target.sourceName == sourceName {
-                self.settings.learnTrigger(from: event, source: sourceName)
-                self.audioEngine.handle(event)
-                return
+        audioEngine.$currentProgram.combineLatest(audioEngine.$isFallbackMode, audioEngine.$selectedSoundFont)
+            .sink { [weak store] program, isFallbackMode, soundFont in
+                store?.updateInstrumentState(program: program, isFallbackMode: isFallbackMode, soundFontName: soundFont?.displayName)
             }
-
-            // ── 비활성화된 소스 필터 ─────────────────────────────────────────
-            if self.settings.disabledSources.contains(sourceName) { return }
-
-            // ── 오디오 재생 (트리거 이벤트도 소리는 냄) ─────────────────────
-            self.audioEngine.handle(event)
-
-            // ── 레코딩 시작 트리거 ────────────────────────────────────────────
-            if self.settings.isStartTrigger(event, source: sourceName) {
-                if !self.recordingStore.isRecording {
-                    self.recordingStore.startRecording()
-                }
-                return   // 트리거 이벤트는 레코딩 데이터에서 제외
-            }
-
-            // ── 레코딩 종료 트리거 ────────────────────────────────────────────
-            if self.settings.isStopTrigger(event, source: sourceName) {
-                if self.recordingStore.isRecording {
-                    self.recordingStore.stopRecording()
-                }
-                return   // 트리거 이벤트는 레코딩 데이터에서 제외
-            }
-
-            // ── 레코딩 데이터 추가 ────────────────────────────────────────────
-            self.recordingStore.addEvent(event, hostTime: hostTime, source: sourceName)
+            .store(in: &cancellables)
+        midiManager.onMIDIEvent = { [weak store, audioEngine] event, hostTime, sourceName in
+            store?.receiveMIDI(event, hostTime: hostTime, source: sourceName, play: audioEngine.handle)
         }
 
-        // 앱 종료 시 레코딩 중이면 미저장 데이터 폐기
+        // 앱 종료 전에 정지가 확정된 자동 저장 테이크를 저장한다.
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
             object:  nil,
             queue:   .main
-        ) { [weak self] _ in
-            self?.recordingStore.discardRecording()
+        ) { [weak store] _ in
+            MainActor.assumeIsolated { store?.prepareForTermination() }
         }
 
         // 자식 objectWillChange → AppServices로 전파 (MenuBarExtra label 갱신 등)
@@ -94,7 +68,7 @@ final class AppServices: ObservableObject {
             pub.sink { [weak self] _ in self?.objectWillChange.send() }
                .store(in: &cancellables)
         }
-        // recordingStore lazy init → also forward
+        // Forward recording changes to the MenuBarExtra label.
         recordingStore.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
