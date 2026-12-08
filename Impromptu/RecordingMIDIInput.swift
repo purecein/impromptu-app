@@ -14,7 +14,6 @@ final class RecordingMIDIInput: @unchecked Sendable {
         let hostTime: UInt64
         let date: Date
         let capture: RecordingCapture
-        let fileInfo: MIDIFileInfo
     }
 
     enum Result {
@@ -34,26 +33,28 @@ final class RecordingMIDIInput: @unchecked Sendable {
 
     private let lock = NSLock()
     private let now: @Sendable () -> Date
-    private var templates: [Template]
-    private var selectedTemplateID: UUID
+    private var template: Template
     private var disabledSources: Set<String> = []
     private var triggers: [String: SettingsStore.DeviceTriggers] = [:]
     private var learningTarget: SettingsStore.LearningTarget?
     private var submittedLearnID: UUID?
-    private var fileInfo = MIDIFileInfo.empty
     private var active: Active?
     private var pendingStops: [Stop] = []
     private var lastStopHostTime: UInt64 = 0
     private var isShuttingDown = false
 
     init(template: Template, now: @escaping @Sendable () -> Date) {
-        templates = [template]
-        selectedTemplateID = template.id
+        self.template = template
         self.now = now
     }
 
-    func updateTemplates(_ templates: [Template]) {
-        lock.withLock { self.templates = templates }
+    @discardableResult
+    func updateTemplate(_ template: Template, onlyWhenIdle: Bool = false) -> Bool {
+        lock.withLock {
+            guard !isShuttingDown, !onlyWhenIdle || active == nil else { return false }
+            self.template = template
+            return true
+        }
     }
 
     func updateRouting(
@@ -67,10 +68,6 @@ final class RecordingMIDIInput: @unchecked Sendable {
             self.learningTarget = learningTarget
             self.triggers = triggers
         }
-    }
-
-    func updateFileInfo(_ info: MIDIFileInfo) {
-        lock.withLock { fileInfo = info }
     }
 
     // publish only submits a value to the main queue. Enqueueing under the lock preserves transport order.
@@ -141,10 +138,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
     // Called only under lock.
     private func start(at time: UInt64, date: Date, publish: (Result) -> Void) {
         guard active == nil, time >= lastStopHostTime,
-              let template = templates.first(where: { $0.id == selectedTemplateID })
-                  ?? templates.first(where: \.isDefault) ?? templates.first,
               let track = template.tracks.first else { return }
-        selectedTemplateID = template.id
         let start = Start(hostTime: time, date: date, template: template)
         let exclusions = triggers.mapValues { RecordingExclusions(triggers: $0) }
         active = Active(start: start, capture: RecordingCapture(startHostTime: time, track: track, exclusions: exclusions))
@@ -158,7 +152,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
         lastStopHostTime = time
         // Keep the finalized capture available until main queue delivery or termination claims it.
         pendingStops.append(Stop(start: finished.start, hostTime: time, date: now(),
-                                 capture: finished.capture, fileInfo: fileInfo))
+                                 capture: finished.capture))
         publish(.stopped(finished.start.id))
     }
 

@@ -4,7 +4,6 @@ import AppKit
 struct StudioView: View {
     @EnvironmentObject var midiManager:    MIDIManager
     @EnvironmentObject var recordingStore: RecordingStore
-    @EnvironmentObject var audioEngine:    AudioEngine
     @EnvironmentObject var midiPlayer:     MIDIPlayer
     @EnvironmentObject var settings:       SettingsStore
 
@@ -15,20 +14,21 @@ struct StudioView: View {
         }
     }
 
-    // 사운드폰트 선택
-    @State private var selectedSoundFontID = ""
-
-    // 악기 선택
-    @State private var selectedCategory = InstrumentList.categories.first ?? "Piano"
-    @State private var selectedProgram  = 0
-
     // 시트 / 다이얼로그 상태
     @State private var bpmEditItem:         RecordingItem? = nil
     @State private var deleteConfirmItemID: UUID?          = nil
+    @State private var templateEditor: TemplateEditor?
 
-    // 현재 선택된 사운드폰트가 피아노 전용인지
-    private var isPianoOnly: Bool {
-        audioEngine.availableSoundFonts.first(where: { $0.id == selectedSoundFontID })?.isPianoOnly == true
+    private struct TemplateEditor: Identifiable {
+        let template: Template
+        var id: UUID { template.id }
+    }
+
+    private var presentsRecordingSave: Binding<Bool> {
+        Binding(
+            get: { templateEditor == nil && recordingStore.showBPMSheet },
+            set: { recordingStore.showBPMSheet = $0 }
+        )
     }
 
     var body: some View {
@@ -41,7 +41,6 @@ struct StudioView: View {
         }
         .frame(minWidth: 480, minHeight: 520, alignment: .topLeading)
         .onAppear {
-            syncStateFromEngine()
             // LSUIElement 앱은 applicationIconImage가 자동 세팅되지 않을 수 있음.
             // 삭제 confirmationDialog(NSAlert 기반)에 AppIcon이 표시되려면 여기서 보장.
             if let url  = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
@@ -49,11 +48,12 @@ struct StudioView: View {
                 NSApp.applicationIconImage = icon
             }
         }
-        // 다운로드 완료 후 새 SF2가 목록에 추가되면 Picker 상태 동기화
-        .onChange(of: audioEngine.availableSoundFonts) { syncStateFromEngine() }
 
+        .sheet(item: $templateEditor) { editor in
+            TemplateEditorView(template: editor.template)
+        }
         // ── BPM 저장 시트 ────────────────────────────────────────────────────
-        .sheet(isPresented: $recordingStore.showBPMSheet,
+        .sheet(isPresented: presentsRecordingSave,
                onDismiss: recordingStore.cancelSave) {
             BPMSaveSheet(
                 title: String(localized: "studio.sheet.bpm_save"),
@@ -86,8 +86,6 @@ struct StudioView: View {
         }
     }
 
-    // MARK: - State sync
-
     // MARK: - Delete alert (NSAlert 직접 생성 — AppIcon 명시 지정)
 
     private func showDeleteAlert(itemID: UUID) {
@@ -119,34 +117,13 @@ struct StudioView: View {
         }
     }
 
-    // MARK: - State sync
-
-    private func syncStateFromEngine() {
-        // DLS 폴백이면 DLS 식별자, SF2 로드 중이면 해당 ID
-        selectedSoundFontID = audioEngine.isFallbackMode
-            ? AudioEngine.dlsIdentifier
-            : (audioEngine.selectedSoundFont?.id ?? AudioEngine.dlsIdentifier)
-        // 악기
-        let prog = audioEngine.currentProgram
-        selectedProgram = prog
-        if let cat = InstrumentList.all.first(where: { $0.id == prog })?.category {
-            selectedCategory = cat
-        }
-    }
-
     // MARK: - Top section
 
     private var topSection: some View {
         VStack(alignment: .leading, spacing: 10) {
 
-            // 상태 표시
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(recordingStore.isRecording ? Color.red : Color.secondary)
-                    .frame(width: 10, height: 10)
-                Text(recordingStore.isRecording ? "studio.status.recording" : "studio.status.idle")
-                    .font(.subheadline)
-                    .foregroundStyle(recordingStore.isRecording ? .red : .secondary)
+            CurrentSessionCard { template in
+                templateEditor = TemplateEditor(template: template)
             }
 
             // 레코딩 버튼 (시각적 토글 — ⌘R 시작, ⌘. 종료)
@@ -178,77 +155,6 @@ struct StudioView: View {
                 .frame(width: 0, height: 0)
                 .opacity(0)
                 .accessibilityHidden(true)
-
-            // 사운드폰트 선택 — DLS는 항상 첫 번째 항목으로 노출
-            HStack(spacing: 6) {
-                Picker("studio.picker.soundfont", selection: $selectedSoundFontID) {
-                    Text("studio.soundfont.system_dls").tag(AudioEngine.dlsIdentifier)
-                    if !audioEngine.availableSoundFonts.isEmpty {
-                        Divider()
-                        ForEach(audioEngine.availableSoundFonts) { sf in
-                            Text(sf.displayName).tag(sf.id)
-                        }
-                    }
-                }
-                .labelsHidden()
-                .accessibilityLabel("studio.accessibility.soundfont")
-                .frame(maxWidth: .infinity)
-                .onChange(of: selectedSoundFontID) { _, id in
-                    if id == AudioEngine.dlsIdentifier {
-                        audioEngine.selectDLS()
-                    } else if let sf = audioEngine.availableSoundFonts.first(where: { $0.id == id }) {
-                        audioEngine.setSoundFont(sf)
-                        if sf.isPianoOnly {
-                            selectedCategory = InstrumentList.categories.first ?? "Piano"
-                            selectedProgram  = 0
-                        }
-                    }
-                }
-
-                // DLS 선택 시 품질 안내
-                if selectedSoundFontID == AudioEngine.dlsIdentifier {
-                    Label("studio.soundfont.low_quality", systemImage: "info.circle")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                }
-            }
-
-            // 악기 선택 (isPianoOnly일 때 비활성화)
-            HStack(spacing: 8) {
-                // 카테고리
-                Picker("", selection: $selectedCategory) {
-                    ForEach(InstrumentList.categories, id: \.self) { cat in
-                        Text(verbatim: InstrumentList.localizedCategory(cat)).tag(cat)
-                    }
-                }
-                .labelsHidden()
-                .accessibilityLabel("studio.accessibility.category")
-                .frame(width: 140)
-                .disabled(isPianoOnly)
-                .onChange(of: selectedCategory) {
-                    guard !isPianoOnly else { return }
-                    if let first = InstrumentList.instruments(in: selectedCategory).first {
-                        selectedProgram = first.id
-                        audioEngine.setInstrument(program: first.id)
-                    }
-                }
-
-                // 악기
-                Picker("", selection: $selectedProgram) {
-                    ForEach(InstrumentList.instruments(in: selectedCategory)) { inst in
-                        Text(inst.name).tag(inst.id)
-                    }
-                }
-                .labelsHidden()
-                .accessibilityLabel("studio.accessibility.instrument")
-                .frame(maxWidth: .infinity)
-                .disabled(isPianoOnly)
-                .onChange(of: selectedProgram) { _, program in
-                    guard !isPianoOnly else { return }
-                    audioEngine.setInstrument(program: program)
-                }
-            }
         }
         .padding()
     }

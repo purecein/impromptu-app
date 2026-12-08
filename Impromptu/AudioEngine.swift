@@ -30,6 +30,7 @@ final class AudioEngine: ObservableObject {
     private let engine          = AVAudioEngine()
     private let sampler         = AVAudioUnitSampler()  // 실시간 MIDI 입력 전용
     private let playbackSampler = AVAudioUnitSampler()  // MIDI 파일 재생 전용
+    private var hasAppliedLivePreset = false
 
     // MARK: - 상수
 
@@ -57,7 +58,6 @@ final class AudioEngine: ObservableObject {
         outputDevices       = discoverOutputDevices()
         availableSoundFonts = discoverSoundFonts()
         restoreOutputDevice()
-        restoreSoundFont()
     }
 
     // MARK: - Soundfont discovery
@@ -110,6 +110,7 @@ final class AudioEngine: ObservableObject {
 
     // MARK: - Soundfont persistence
 
+    // Legacy SF2 restoration is retained for the soundfont phase.
     private func restoreSoundFont() {
         let savedID = UserDefaults.standard.string(forKey: Keys.soundFontID)
 
@@ -135,6 +136,16 @@ final class AudioEngine: ObservableObject {
     }
 
     // MARK: - Public soundfont API
+
+    /// The active template owns the live instrument selection.
+    func applyLivePreset(_ preset: PresetRef) {
+        guard preset.fontId == "builtin:dls" else { return }
+        if !hasAppliedLivePreset || selectedSoundFont != nil {
+            selectDLS()
+            hasAppliedLivePreset = true
+        }
+        setInstrument(program: preset.program)
+    }
 
     /// 다운로드 완료 후 목록 재검색. 메인 스레드에서 호출.
     func refreshSoundFonts() {

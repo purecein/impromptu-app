@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct ImpromptuApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var services = AppServices()
+    @State private var settingsNavigation = SettingsNavigation()
 
     var body: some Scene {
         MenuBarExtra {
@@ -27,11 +28,12 @@ struct ImpromptuApp: App {
                 .environmentObject(services.midiManager)
                 .environmentObject(services.recordingStore)
                 .environmentObject(services.settings)
+                .environment(services.templateManager)
         } label: {
-            Image(systemName: services.recordingStore.isRecording
-                  ? "record.circle.fill"
-                  : "music.note")
-            .foregroundStyle(services.recordingStore.isRecording ? .red : .primary)
+            let status = SessionStatus(state: services.recordingStore.session.state)
+            Image(systemName: status.symbol)
+                .foregroundStyle(status == .recording ? .red : .primary)
+                .accessibilityLabel(Text(status.title))
         }
         .menuBarExtraStyle(.menu)
 
@@ -39,9 +41,10 @@ struct ImpromptuApp: App {
             StudioView()
                 .environmentObject(services.midiManager)
                 .environmentObject(services.recordingStore)
-                .environmentObject(services.audioEngine)
                 .environmentObject(services.midiPlayer)
                 .environmentObject(services.settings)
+                .environment(services.templateManager)
+                .environment(settingsNavigation)
         }
         .defaultSize(width: 480, height: 580)
         .windowResizability(.contentSize)
@@ -53,6 +56,7 @@ struct ImpromptuApp: App {
                 .environmentObject(services.settings)
                 .environmentObject(services.sfDownloader)
                 .environment(services.templateManager)
+                .environment(settingsNavigation)
         }
         .defaultSize(width: 650, height: 450)
     }

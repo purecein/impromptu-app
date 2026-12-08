@@ -222,3 +222,16 @@
 // MARK: - Debug
 
 "studio.debug.midi_input"            = "MIDI Input";
+
+// MARK: - Phase 5
+"studio.status.waiting_for_first_note" = "Waiting for First Note";
+"studio.session.title" = "Current Session";
+"studio.session.template" = "Template";
+"studio.session.change" = "Change ▾";
+"studio.session.metronome.on" = "Metronome ON";
+"studio.session.metronome.off" = "Metronome OFF";
+"studio.selector.title" = "Select Template";
+"studio.selector.edit" = "Edit...";
+"studio.selector.manage" = "Manage...";
+"menubar.session.title %@" = "Impromptu · %@";
+"menubar.template %@" = "Template  %@";

@@ -22,7 +22,7 @@
 // MARK: - 스튜디오
 
 "studio.status.idle"             = "대기 중";
-"studio.status.recording"        = "레코딩 중";
+"studio.status.recording"        = "녹음 중";
 "studio.button.record_start"     = "레코딩 시작";
 "studio.button.record_stop"      = "레코딩 종료";
 "studio.help.no_device"          = "MIDI 장치가 연결되지 않았습니다";
@@ -222,3 +222,16 @@
 // MARK: - 디버그
 
 "studio.debug.midi_input"            = "MIDI 수신";
+
+// MARK: - Phase 5
+"studio.status.waiting_for_first_note" = "첫 노트 대기 중";
+"studio.session.title" = "현재 세션";
+"studio.session.template" = "템플릿";
+"studio.session.change" = "변경 ▾";
+"studio.session.metronome.on" = "메트로놈 ON";
+"studio.session.metronome.off" = "메트로놈 OFF";
+"studio.selector.title" = "템플릿 선택";
+"studio.selector.edit" = "편집...";
+"studio.selector.manage" = "관리...";
+"menubar.session.title %@" = "Impromptu · %@";
+"menubar.template %@" = "템플릿  %@";

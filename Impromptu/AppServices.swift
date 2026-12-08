@@ -17,9 +17,10 @@ final class AppServices: ObservableObject {
 
     init() {
         // SwiftUI creates AppServices on the main actor at app launch.
-        let (templates, store) = MainActor.assumeIsolated { [settings] in
+        let (templates, store) = MainActor.assumeIsolated { [settings, audioEngine] in
             let templates = TemplateManager()
-            let store = RecordingStore(templateManager: templates, settings: settings)
+            let store = RecordingStore(templateManager: templates, settings: settings,
+                                       applyLivePreset: audioEngine.applyLivePreset)
             return (templates, store)
         }
         templateManager = templates
@@ -31,20 +32,11 @@ final class AppServices: ObservableObject {
             self?.audioEngine.refreshSoundFonts()
         }
 
-        // 삭제 완료 → 현재 선택 중이었으면 DLS로 전환 후 목록 재검색
-        sfDownloader.onDeleted = { [weak self] entry in
-            guard let self else { return }
-            if self.audioEngine.selectedSoundFont?.id == entry.id {
-                self.audioEngine.selectDLS()
-            }
-            self.audioEngine.refreshSoundFonts()
+        // 삭제 완료 → 파일 재생에 사용하는 사운드폰트 목록 재검색
+        sfDownloader.onDeleted = { [weak self] _ in
+            self?.audioEngine.refreshSoundFonts()
         }
 
-        audioEngine.$currentProgram.combineLatest(audioEngine.$isFallbackMode, audioEngine.$selectedSoundFont)
-            .sink { [weak store] program, isFallbackMode, soundFont in
-                store?.updateInstrumentState(program: program, isFallbackMode: isFallbackMode, soundFontName: soundFont?.displayName)
-            }
-            .store(in: &cancellables)
         midiManager.onMIDIEvent = { [weak store, audioEngine] event, hostTime, sourceName in
             store?.receiveMIDI(event, hostTime: hostTime, source: sourceName, play: audioEngine.handle)
         }

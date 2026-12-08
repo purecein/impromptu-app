@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AppMenu: View {
     @Environment(\.openWindow) private var openWindow
+    @Environment(TemplateManager.self) private var templateManager
     @EnvironmentObject var midiManager:    MIDIManager
     @EnvironmentObject var recordingStore: RecordingStore
     @EnvironmentObject var settings:       SettingsStore
@@ -14,8 +15,24 @@ struct AppMenu: View {
     }
 
     var body: some View {
-        (Text(verbatim: "Impromptu — ") + Text(recordingStore.isRecording ? "menubar.title.recording" : "menubar.title.idle"))
+        let status = SessionStatus(state: recordingStore.session.state)
+        Text("menubar.session.title \(String(localized: status.title))")
             .foregroundStyle(.secondary)
+
+        Menu("menubar.template \(recordingStore.currentTemplate.name)") {
+            Picker("studio.session.template", selection: Binding(
+                get: { recordingStore.currentTemplateID },
+                set: { recordingStore.selectTemplate(id: $0) }
+            )) {
+                ForEach(templateManager.orderedTemplates, id: \.id) { template in
+                    Text(verbatim: template.isDefault ? "\(template.name)  ⭐" : template.name)
+                        .tag(template.id)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.inline)
+        }
+        .disabled(status == .recording)
 
         Divider()
 
@@ -24,6 +41,12 @@ struct AppMenu: View {
         }
         .keyboardShortcut("r", modifiers: .command)
         .disabled(!hasActiveSources && !recordingStore.isRecording)
+        .help(
+            !hasActiveSources && !recordingStore.isRecording
+                ? (midiManager.connectedSources.isEmpty
+                   ? "menubar.status.no_device" : "menubar.status.all_disabled")
+                : ""
+        )
 
         // 활성 장치가 없을 때 이유 표시
         if !hasActiveSources && !recordingStore.isRecording {

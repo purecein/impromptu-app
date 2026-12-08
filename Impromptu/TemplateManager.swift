@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import OSLog
+import Combine
 
 @MainActor
 @Observable
@@ -19,8 +20,16 @@ final class TemplateManager {
     private let storageURL: URL
     private let userDefaults: UserDefaults
     private var isReadOnly = false
+    private let changes = PassthroughSubject<Void, Never>()
 
     private(set) var templates = [Template.makeDefault()]
+
+    /// Delivered synchronously on main after the template values are published.
+    var didChange: AnyPublisher<Void, Never> { changes.eraseToAnyPublisher() }
+
+    var orderedTemplates: [Template] {
+        templates.filter(\.isDefault) + templates.filter { !$0.isDefault }
+    }
 
     init(
         storageDirectory: URL = URL.applicationSupportDirectory.appending(path: "Impromptu", directoryHint: .isDirectory),
@@ -148,5 +157,6 @@ final class TemplateManager {
             userDefaults.set(defaultID.uuidString, forKey: Self.defaultTemplateKey)
         }
         self.templates = templates
+        changes.send()
     }
 }

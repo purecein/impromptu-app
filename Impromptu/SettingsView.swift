@@ -3,7 +3,7 @@ import AppKit
 
 // MARK: - Section enum
 
-private enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
+fileprivate enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     case midi      = "midi"
     case audio     = "audio"
     case save      = "save"
@@ -38,13 +38,22 @@ private enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
 
 // MARK: - SettingsView
 
+@Observable
+final class SettingsNavigation {
+    fileprivate var selectedSection: SettingsSection? = .midi
+
+    func showTemplates() {
+        selectedSection = .templates
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject var midiManager: MIDIManager
     @EnvironmentObject var audioEngine: AudioEngine
     @EnvironmentObject var settings:    SettingsStore
     @EnvironmentObject var downloader:  SoundFontDownloadManager
 
-    @State private var selectedSection: SettingsSection? = .midi
+    @Environment(SettingsNavigation.self) private var navigation
 
     var body: some View {
         NavigationSplitView {
@@ -67,7 +76,8 @@ struct SettingsView: View {
     // MARK: - Sidebar
 
     private var sidebar: some View {
-        List(SettingsSection.allCases, selection: $selectedSection) { section in
+        @Bindable var navigation = navigation
+        return List(SettingsSection.allCases, selection: $navigation.selectedSection) { section in
             Label(section.label, systemImage: section.icon)
                 .tag(section)
         }
@@ -79,7 +89,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var detailView: some View {
-        switch selectedSection ?? .midi {
+        switch navigation.selectedSection ?? .midi {
         case .midi:      midiSection
         case .audio:     audioSection
         case .save:      saveSection

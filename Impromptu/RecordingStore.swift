@@ -1,7 +1,6 @@
 import Foundation
 import AppKit
 import Combine
-import Observation
 
 /// 레코딩 상태 관리 + 저장된/미저장 항목 목록을 담당.
 /// MIDI 입력은 락으로 보호된 캡처에 기록하고, 완료된 전환을 메인 큐에서 반영한다.
@@ -10,9 +9,10 @@ final class RecordingStore: ObservableObject {
     @Published private(set) var items: [RecordingItem] = []
     @Published private(set) var isRecording = false
     @Published var showBPMSheet = false
+    @Published private(set) var currentTemplate: Template
 
     private(set) var pendingSaveItemID: UUID?
-    private(set) var currentTemplateID: UUID
+    var currentTemplateID: UUID { currentTemplate.id }
     let session: RecordingSession
 
     private weak var settings:    SettingsStore?
@@ -21,6 +21,8 @@ final class RecordingStore: ObservableObject {
     private let saveModeOverride: SettingsStore.SaveMode?
     private var unsavedBPM: [UUID: Int] = [:]
     private let input: RecordingMIDIInput
+    private let applyLivePreset: (PresetRef) -> Void
+    private var templateSubscription: AnyCancellable?
     private var routingSubscription: AnyCancellable?
     private var isShuttingDown = false
     private(set) var activeRecordingID: UUID?
@@ -39,17 +41,22 @@ final class RecordingStore: ObservableObject {
         settings: SettingsStore? = nil,
         saveDirectory: URL? = nil,
         saveMode: SettingsStore.SaveMode? = nil,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        applyLivePreset: @escaping (PresetRef) -> Void = { _ in }
     ) {
         let initial = templateManager.getDefault()
         input = RecordingMIDIInput(template: initial, now: now)
-        currentTemplateID = initial.id
+        currentTemplate = initial
         session = RecordingSession(template: initial)
         self.templateManager = templateManager
         self.settings = settings
         directoryOverride = saveDirectory
         saveModeOverride = saveMode
-        observeTemplates()
+        self.applyLivePreset = applyLivePreset
+        templateSubscription = templateManager.didChange.sink { [weak self] in
+            self?.refreshCurrentTemplate()
+        }
+        applyPreset(from: initial)
         if let settings {
             routingSubscription = settings.$disabledSources.combineLatest(settings.$learningTarget, settings.$deviceTriggers)
                 .sink { [weak self] disabledSources, learningTarget, triggers in
@@ -59,14 +66,34 @@ final class RecordingStore: ObservableObject {
         scanDiskFiles()
     }
 
-    private func observeTemplates() {
-        let templates = withObservationTracking {
-            templateManager.templates
-        } onChange: { [weak self] in
-            // The macOS 14 callback is leading-edge. Read the committed values on main.
-            DispatchQueue.main.async { self?.observeTemplates() }
-        }
-        input.updateTemplates(templates)
+    @discardableResult
+    func selectTemplate(id: UUID) -> Bool {
+        guard !isRecording,
+              let template = templateManager.templates.first(where: { $0.id == id }),
+              input.updateTemplate(template, onlyWhenIdle: true) else { return false }
+        publishCurrentTemplate(template)
+        return true
+    }
+
+    private func refreshCurrentTemplate() {
+        let template = templateManager.templates.first(where: { $0.id == currentTemplateID })
+            ?? templateManager.getDefault()
+        guard template != currentTemplate, input.updateTemplate(template) else { return }
+        publishCurrentTemplate(template)
+    }
+
+    private func publishCurrentTemplate(_ template: Template) {
+        guard template != currentTemplate else { return }
+        let previous = currentTemplate
+        currentTemplate = template
+        // Default-star changes leave the preset and the selected template's content intact.
+        var previousContent = previous
+        previousContent.isDefault = template.isDefault
+        if previousContent != template { applyPreset(from: template) }
+    }
+
+    private func applyPreset(from template: Template) {
+        if let preset = template.tracks.first?.preset { applyLivePreset(preset) }
     }
 
     // MARK: - Disk scan
@@ -100,7 +127,6 @@ final class RecordingStore: ObservableObject {
     }
 
     func startRecording(hostTime: UInt64? = nil, startedAt: Date = Date()) {
-        input.updateTemplates(templateManager.templates)
         input.control(.start(startedAt), hostTime: hostTime, publish: enqueue)
     }
 
@@ -131,7 +157,6 @@ final class RecordingStore: ObservableObject {
         switch result {
         case .started(let start):
             activeRecordingID = start.id
-            currentTemplateID = start.template.id
             session.start(template: start.template, at: start.date)
             isRecording = true
             playRecordingSound(start: true)
@@ -151,12 +176,16 @@ final class RecordingStore: ObservableObject {
 
     private func storeFinishedRecording(_ stop: RecordingMIDIInput.Stop, automatically: Bool) {
         let tracks = stop.capture.finishedTracks(stopHostTime: stop.hostTime)
-        guard !tracks.isEmpty else { return }
+        guard !tracks.isEmpty, let preset = stop.start.template.tracks.first?.preset else { return }
+        // An edit during a take must leave its preset metadata aligned with the captured program.
+        let instrumentName = InstrumentList.all.first(where: { $0.id == preset.program })?.name ?? ""
+        let fileInfo = MIDIFileInfo(instrumentName: instrumentName,
+                                    soundFontName: preset.fontId == "builtin:dls" ? "DLS:System" : "")
 
         let item = RecordingItem(
             date: stop.date,
             state: .unsaved(tracks: tracks, startHostTime: stop.start.hostTime),
-            fileInfo: stop.fileInfo
+            fileInfo: fileInfo
         )
         let bpm = stop.start.template.tempo.bpm
         unsavedBPM[item.id] = bpm
@@ -247,14 +276,6 @@ final class RecordingStore: ObservableObject {
         for url in items[idx].savedURLs { try? FileManager.default.removeItem(at: url) }
         items.remove(at: idx)
         unsavedBPM.removeValue(forKey: id)
-    }
-
-    // MARK: - Instrument state capture
-
-    nonisolated func updateInstrumentState(program: Int, isFallbackMode: Bool, soundFontName: String?) {
-        let name = InstrumentList.all.first(where: { $0.id == program })?.name ?? ""
-        let tag = isFallbackMode ? "DLS:System" : soundFontName.map { "SF2:\($0)" } ?? ""
-        input.updateFileInfo(MIDIFileInfo(instrumentName: name, soundFontName: tag))
     }
 
     // MARK: - Sound feedback

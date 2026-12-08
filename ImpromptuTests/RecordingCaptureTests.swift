@@ -3,6 +3,140 @@ import Testing
 @testable import Impromptu
 
 struct RecordingCaptureTests {
+    @Test func formatsSessionCardForMeteredAndFreeTempo() {
+        var template = Template.makeDefault()
+        template.timeSignature = TimeSignature(numerator: 3, denominator: 4)
+        template.metronomeEnabled = true
+        let bpm = String(localized: "templates.list.bpm \(120)")
+        let on = String(localized: "studio.session.metronome.on")
+        let off = String(localized: "studio.session.metronome.off")
+        let freeTempo = String(localized: "templates.free_tempo")
+        let dls = String(localized: "templates.soundfont.dls")
+
+        #expect(SessionSummary.tempoLine(for: template) == "\(bpm) · 3/4 · \(on)")
+        #expect(SessionSummary.presetLine(for: template) == "\(dls) · Acoustic Grand Piano")
+        template.metronomeEnabled = false
+        #expect(SessionSummary.tempoLine(for: template) == "\(bpm) · 3/4 · \(off)")
+        template.tempo.isFreeTempo = true
+        #expect(SessionSummary.tempoLine(for: template) == "\(freeTempo) · \(bpm)")
+        #expect(SessionSummary.meter(for: template) == "—")
+
+        let start = Date(timeIntervalSince1970: 100)
+        #expect(SessionSummary.elapsed(from: start, to: start.addingTimeInterval(-1)) == "00:00")
+        #expect(SessionSummary.elapsed(from: start, to: start.addingTimeInterval(62.9)) == "01:02")
+    }
+
+    @Test func mapsSessionStatusTextAndSymbols() {
+        let idle = SessionStatus(state: .idle)
+        let waiting = SessionStatus(state: .waitingForFirstNote)
+        let recording = SessionStatus(state: .recording)
+        #expect(idle.title.key == "studio.status.idle")
+        #expect(waiting.title.key == "studio.status.waiting_for_first_note")
+        #expect(recording.title.key == "studio.status.recording")
+        #expect(SessionStatus(state: .stopped) == idle)
+        #expect(Set([idle.symbol, waiting.symbol, recording.symbol]).count == 3)
+    }
+
+    @Test @MainActor func usesSelectedTemplateForUIAndRejectsChangesAsSoonAsCaptureStarts() async throws {
+        try await withStore(mode: .dialog) { store, manager, _, _ in
+            let initial = manager.getDefault()
+            var next = Template.makeDefault()
+            next.name = "Waltz"
+            next.tempo.bpm = 93
+            try manager.save(next)
+            next.isDefault = false
+            #expect(store.selectTemplate(id: next.id))
+            #expect(store.currentTemplate == next)
+            store.performRecordingAction(displayedSessionID: nil)
+
+            // The UI still renders idle until main-queue delivery, but the callback lock already owns a capture.
+            #expect(store.session.state == .idle)
+            #expect(!store.selectTemplate(id: initial.id))
+            await drainMainQueue()
+            #expect(store.session.template == next)
+            #expect(!store.selectTemplate(id: initial.id))
+        }
+    }
+
+    @Test @MainActor func immediateMIDIStartSeesSelectionAndCommittedEdit() async throws {
+        try await withStore(mode: .dialog) { store, manager, _, _ in
+            let source = "Keyboard"
+            store.updateMIDIRouting(disabledSources: [], learningTarget: nil, triggers: [
+                source: .init(start: .init(kind: .cc, number: 36), stop: .init(kind: .cc, number: 38))
+            ])
+            let play = MIDIEvent.controlChange(channel: 0, controller: 36, value: 127)
+            let stop = MIDIEvent.controlChange(channel: 0, controller: 38, value: 127)
+            var selected = Template.makeDefault()
+            selected.name = "Jazz"
+            selected.tempo.bpm = 72
+            try manager.save(selected)
+            selected.isDefault = false
+            #expect(store.selectTemplate(id: selected.id))
+            store.receiveMIDI(play, hostTime: 100, source: source)
+            await drainMainQueue()
+            #expect(store.session.template == selected)
+            store.receiveMIDI(stop, hostTime: 200, source: source)
+            await drainMainQueue()
+
+            selected.tempo.bpm = 84
+            selected.tracks[0].preset = .init(fontId: "builtin:dls", bank: 0, program: 10, name: "Music Box")
+            try manager.save(selected)
+            store.receiveMIDI(play, hostTime: 300, source: source)
+            // A queued start must retain its snapshot without restoring a deleted selection.
+            let initial = manager.getDefault()
+            try manager.delete(selected.id)
+            #expect(store.currentTemplate == initial)
+            await drainMainQueue()
+            #expect(store.session.template == selected)
+            #expect(store.currentTemplate == initial)
+            store.receiveMIDI(stop, hostTime: 400, source: source)
+            store.receiveMIDI(play, hostTime: 500, source: source)
+            await drainMainQueue()
+            #expect(store.session.template == initial)
+        }
+    }
+
+    @Test @MainActor func appliesLivePresetsOnLaunchSelectionEditAndDeletion() async throws {
+        var applied: [PresetRef] = []
+        try await withStore(mode: .dialog, applyLivePreset: { applied.append($0) }) { store, manager, _, _ in
+            let initial = manager.getDefault()
+            let initialPreset = initial.tracks[0].preset
+            #expect(applied == [initialPreset])
+
+            var selected = Template.makeDefault()
+            selected.name = "Music Box"
+            selected.tracks[0].preset = .init(fontId: "builtin:dls", bank: 0, program: 10, name: "Music Box")
+            try manager.save(selected)
+            let selectedPreset = selected.tracks[0].preset
+            #expect(applied == [initialPreset])
+            #expect(store.selectTemplate(id: selected.id))
+            selected.tracks[0].preset = .init(fontId: "builtin:dls", bank: 0, program: 11, name: "Vibraphone")
+            try manager.save(selected)
+            #expect(applied == [initialPreset, selectedPreset, selected.tracks[0].preset])
+
+            try manager.delete(selected.id)
+            #expect(store.currentTemplate == initial)
+            #expect(applied == [initialPreset, selectedPreset, selected.tracks[0].preset, initialPreset])
+        }
+    }
+
+    @Test @MainActor func newStoreStartsFromDefaultAndOrdersRemainingTemplatesByCreation() async throws {
+        try await withStore(mode: .dialog) { store, manager, directory, _ in
+            let original = manager.getDefault()
+            let second = Template.makeDefault()
+            let third = Template.makeDefault()
+            try manager.save(second)
+            try manager.save(third)
+            #expect(store.selectTemplate(id: second.id))
+            try manager.setDefault(third.id)
+            #expect(manager.orderedTemplates.map(\.id) == [third.id, original.id, second.id])
+            #expect(store.currentTemplateID == second.id)
+
+            let reopened = RecordingStore(templateManager: manager, saveDirectory: directory, saveMode: .dialog)
+            #expect(reopened.currentTemplateID == third.id)
+        }
+    }
+
     @Test func excludesTriggerPressesAndReleasesBySource() throws {
         let track = Template.makeDefault().tracks[0]
         let triggers = SettingsStore.DeviceTriggers(
@@ -120,6 +254,8 @@ struct RecordingCaptureTests {
             for url in item.savedURLs {
                 let result = try MIDIFileReader.parse(url: url)
                 #expect(result.bpm == 96)
+                #expect(result.instrumentName == InstrumentList.all.first(where: { $0.id == 35 })?.name)
+                #expect(result.soundFontTag == "DLS:System")
                 let first = try #require(result.tickEvents.first)
                 guard case .programChange(channel: 0, program: 35) = first.event else {
                     Issue.record("Expected the captured template program")
@@ -622,6 +758,7 @@ struct RecordingCaptureTests {
     private func withStore(
         mode: SettingsStore.SaveMode,
         now: @escaping @Sendable () -> Date = { Date() },
+        applyLivePreset: @escaping (PresetRef) -> Void = { _ in },
         _ body: (RecordingStore, TemplateManager, URL, SettingsStore) async throws -> Void
     ) async throws {
         let name = "net.ceinfactory.app.impromptu.recording-tests.\(UUID())"
@@ -635,7 +772,8 @@ struct RecordingCaptureTests {
         let directory = root.appendingPathComponent("Recordings")
         let settings = SettingsStore(defaults: defaults)
         settings.playRecordingSound = false
-        let store = RecordingStore(templateManager: manager, settings: settings, saveDirectory: directory, saveMode: mode, now: now)
+        let store = RecordingStore(templateManager: manager, settings: settings, saveDirectory: directory,
+                                   saveMode: mode, now: now, applyLivePreset: applyLivePreset)
         try await body(store, manager, directory, settings)
     }
 }
