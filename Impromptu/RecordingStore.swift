@@ -148,11 +148,10 @@ final class RecordingStore: ObservableObject {
     nonisolated func updateMIDIRouting(
         disabledSources: Set<String>,
         learningTarget: SettingsStore.LearningTarget?,
-        triggers: [String: SettingsStore.DeviceTriggers],
-        tempoControllers: [String: Set<UInt8>] = [:]
+        triggers: [String: SettingsStore.DeviceTriggers]
     ) {
         input.updateRouting(disabledSources: disabledSources, learningTarget: learningTarget,
-                            triggers: triggers, tempoControllers: tempoControllers)
+                            triggers: triggers)
     }
 
     private nonisolated func enqueue(_ result: RecordingMIDIInput.Result) {
@@ -162,24 +161,29 @@ final class RecordingStore: ObservableObject {
     private func apply(_ result: RecordingMIDIInput.Result) {
         guard !isShuttingDown else { return }
         switch result {
-        case .waiting(let id, let template, let metronome):
-            session.waitForFirstNote(template: template)
+        case .waiting(let id, let template, let effectiveTempo, let metronome):
+            session.waitForFirstNote(template: template, effectiveTempo: effectiveTempo)
             activeRecordingID = id
             setMetronomeGrid(metronome)
         case .started(let start):
-            session.start(template: start.template, at: start.date)
+            session.start(template: start.template, effectiveTempo: start.effectiveTempo, at: start.date)
             activeRecordingID = start.id
             setMetronomeGrid(start.metronome)
             playRecordingSound(start: true)
-        case .cancelledWaiting(let id):
+        case .templateChanged(let template):
+            session.reset(to: template)
+        case .tempoChanged(let bpm, let metronome):
+            session.updateTempo(bpm)
+            if let metronome { setMetronomeGrid(metronome) }
+        case .cancelledWaiting(let id, let template):
             guard activeRecordingID == id else { return }
-            session.cancelWaiting()
+            session.reset(to: template)
             activeRecordingID = nil
             setMetronomeGrid(nil)
-        case .stopped(let id):
+        case .stopped(let id, let template):
             guard let stop = input.takeStoppedRecording(id: id) else { return }
             if activeRecordingID == id {
-                session.stop()
+                session.reset(to: template)
                 activeRecordingID = nil
                 setMetronomeGrid(nil)
                 playRecordingSound(start: false)
@@ -203,7 +207,7 @@ final class RecordingStore: ObservableObject {
             state: .unsaved(tracks: tracks, startHostTime: stop.capture.startHostTime),
             fileInfo: fileInfo
         )
-        let bpm = stop.start.template.tempo.bpm
+        let bpm = stop.start.effectiveTempo
         unsavedBPM[item.id] = bpm
         items.insert(item, at: 0)
         if automatically {
@@ -219,11 +223,7 @@ final class RecordingStore: ObservableObject {
         isShuttingDown = true
         let stopped = input.finishForTermination()
         setMetronomeGrid(nil)
-        if session.state == .waitingForFirstNote {
-            session.cancelWaiting()
-        } else if isRecording {
-            session.stop()
-        }
+        session.reset(to: currentTemplate)
         activeRecordingID = nil
         cancelSave()
         if savesAutomatically {

@@ -4,8 +4,8 @@ struct RecordingExclusions {
     var notes: Set<UInt8> = []
     var controllers: Set<UInt8> = []
 
-    init(triggers: SettingsStore.DeviceTriggers, tempoControllers: Set<UInt8> = []) {
-        controllers = tempoControllers  // Populated from the BPM knob mapping in Phase 8.
+    init(triggers: SettingsStore.DeviceTriggers) {
+        if let controller = triggers.bpmKnobCC { controllers.insert(controller) }
         for trigger in [triggers.start, triggers.stop].compactMap({ $0 }) {
             switch trigger.kind {
             case .note: notes.insert(trigger.number)

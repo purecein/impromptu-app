@@ -159,12 +159,19 @@ struct SettingsView: View {
                 )
                 .padding(.leading, 20)
 
+                TriggerRow(
+                    label:      String(localized: "settings.midi.trigger.bpm_knob"),
+                    trigger:    triggers?.bpmKnobCC.map { .init(kind: .cc, number: $0) },
+                    isLearning: settings.isLearning(source: key, role: .bpmKnob),
+                    onLearn:    { settings.startLearning(source: key, role: .bpmKnob) },
+                    onCancel:   { settings.cancelLearning() },
+                    onClear:    { settings.clearTrigger(source: key, role: .bpmKnob) },
+                    unassignedLabel: "settings.midi.trigger.bpm_knob.unassigned"
+                )
+                .padding(.leading, 20)
+
                 if let target = settings.learningTarget, target.sourceName == key {
-                    let roleName = String(localized: target.role == .start
-                        ? "settings.midi.trigger.role.start"
-                        : "settings.midi.trigger.role.stop")
-                    let hint = String(format: String(localized: "settings.midi.trigger.learn_hint"),
-                                      displayName, roleName)
+                    let hint = learningHint(for: target.role, device: displayName)
                     Label(hint, systemImage: "waveform")
                         .foregroundStyle(.orange)
                         .font(.subheadline)
@@ -173,6 +180,17 @@ struct SettingsView: View {
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private func learningHint(for role: SettingsStore.LearningTarget.Role, device: String) -> String {
+        let roleName: String
+        switch role {
+        case .start: roleName = String(localized: "settings.midi.trigger.role.start")
+        case .stop: roleName = String(localized: "settings.midi.trigger.role.stop")
+        case .bpmKnob:
+            return String(format: String(localized: "settings.midi.trigger.bpm_knob.learn_hint"), device)
+        }
+        return String(format: String(localized: "settings.midi.trigger.learn_hint"), device, roleName)
     }
 
     // MARK: - 오디오 섹션
@@ -466,13 +484,14 @@ private struct TriggerRow: View {
     let onLearn:    () -> Void
     let onCancel:   () -> Void
     let onClear:    () -> Void
+    var unassignedLabel: LocalizedStringKey = "trigger.none"
 
     var body: some View {
         HStack(spacing: 8) {
             Text(label)
                 .foregroundStyle(.secondary)
                 .font(.subheadline)
-                .frame(width: 28, alignment: .leading)
+                .frame(minWidth: 28, alignment: .leading)
 
             if let t = trigger {
                 Text(t.displayName)
@@ -485,7 +504,7 @@ private struct TriggerRow: View {
                     .controlSize(.mini)
                     .accessibilityLabel(String(format: String(localized: "trigger.accessibility.clear"), label))
             } else {
-                Text("trigger.none")
+                Text(unassignedLabel)
                     .foregroundStyle(.tertiary)
                     .font(.subheadline)
             }

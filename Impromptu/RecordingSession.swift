@@ -5,7 +5,7 @@ import Observation
 @Observable
 final class RecordingSession {
     enum State: Equatable {
-        case idle, waitingForFirstNote, recording, stopped
+        case idle, waitingForFirstNote, recording
     }
 
     private(set) var template: Template
@@ -18,25 +18,28 @@ final class RecordingSession {
         effectiveTempo = template.tempo.bpm
     }
 
-    func waitForFirstNote(template: Template) {
+    func waitForFirstNote(template: Template, effectiveTempo: Int) {
         self.template = template
-        effectiveTempo = template.tempo.bpm
+        self.effectiveTempo = effectiveTempo
         startedAt = nil
         state = .waitingForFirstNote
     }
 
-    func cancelWaiting() {
-        state = .idle
+    func updateTempo(_ bpm: Int) {
+        effectiveTempo = bpm
     }
 
-    func start(template: Template, at date: Date) {
+    func start(template: Template, effectiveTempo: Int, at date: Date) {
         self.template = template
-        effectiveTempo = template.tempo.bpm
+        self.effectiveTempo = effectiveTempo
         startedAt = date
         state = .recording
     }
 
-    func stop() {
-        state = .stopped
+    func reset(to template: Template) {
+        self.template = template
+        effectiveTempo = template.tempo.bpm
+        startedAt = nil
+        state = .idle
     }
 }

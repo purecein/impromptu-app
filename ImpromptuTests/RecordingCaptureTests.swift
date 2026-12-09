@@ -8,17 +8,21 @@ struct RecordingCaptureTests {
         template.timeSignature = TimeSignature(numerator: 3, denominator: 4)
         template.metronomeEnabled = true
         let bpm = String(localized: "templates.list.bpm \(120)")
+        let adjusted = String(localized: "studio.session.adjusted_bpm \(128)")
         let on = String(localized: "studio.session.metronome.on")
         let off = String(localized: "studio.session.metronome.off")
         let freeTempo = String(localized: "templates.free_tempo")
         let dls = String(localized: "templates.soundfont.dls")
 
-        #expect(SessionSummary.tempoLine(for: template) == "\(bpm) · 3/4 · \(on)")
+        #expect(SessionSummary.tempoLine(for: template, effectiveTempo: 120) == "\(bpm) · 3/4 · \(on)")
+        #expect(SessionSummary.tempoLine(for: template, effectiveTempo: 128) == "\(adjusted) · 3/4 · \(on)")
+        #expect(adjusted.contains("●"))
         #expect(SessionSummary.presetLine(for: template) == "\(dls) · Acoustic Grand Piano")
         template.metronomeEnabled = false
-        #expect(SessionSummary.tempoLine(for: template) == "\(bpm) · 3/4 · \(off)")
+        #expect(SessionSummary.tempoLine(for: template, effectiveTempo: 120) == "\(bpm) · 3/4 · \(off)")
         template.tempo.isFreeTempo = true
-        #expect(SessionSummary.tempoLine(for: template) == "\(freeTempo) · \(bpm)")
+        #expect(SessionSummary.tempoLine(for: template, effectiveTempo: 120) == "\(freeTempo) · \(bpm)")
+        #expect(SessionSummary.tempoLine(for: template, effectiveTempo: 128) == "\(freeTempo) · \(adjusted)")
         #expect(SessionSummary.meter(for: template) == "—")
 
         let start = Date(timeIntervalSince1970: 100)
@@ -33,7 +37,6 @@ struct RecordingCaptureTests {
         #expect(idle.title.key == "studio.status.idle")
         #expect(waiting.title.key == "studio.status.waiting_for_first_note")
         #expect(recording.title.key == "studio.status.recording")
-        #expect(SessionStatus(state: .stopped) == idle)
         #expect(Set([idle.symbol, waiting.symbol, recording.symbol]).count == 3)
     }
 
@@ -441,8 +444,8 @@ struct RecordingCaptureTests {
             template.recordingStartMode = .firstNote
             try manager.save(template)
             store.updateMIDIRouting(disabledSources: ["Disabled"], learningTarget: nil, triggers: [
-                "A": .init(start: .init(kind: .note, number: 40), stop: .init(kind: .cc, number: 20))
-            ], tempoControllers: ["A": [21]])
+                "A": .init(start: .init(kind: .note, number: 40), stop: .init(kind: .cc, number: 20), bpmKnobCC: 21)
+            ])
             let play = MIDIEvent.noteOn(channel: 2, note: 40, velocity: 100)
             store.receiveMIDI(play, hostTime: 100, source: "A")
             store.receiveMIDI(.noteOn(channel: 2, note: 55, velocity: 100), hostTime: 101, source: "Disabled")
@@ -657,8 +660,8 @@ struct RecordingCaptureTests {
             store.stopRecording(hostTime: 200)
 
             await drainMainQueue()
-            #expect(store.session.state == .stopped)
-            #expect(store.session.effectiveTempo == 96)
+            #expect(store.session.state == .idle)
+            #expect(store.session.effectiveTempo == 140)
             #expect(!store.showBPMSheet)
             let item = try #require(store.items.first)
             #expect(item.savedBPM == 96)
@@ -1196,6 +1199,217 @@ struct RecordingCaptureTests {
             }
             #expect(settings.deviceTriggers["A"]?.stop == nil)
             #expect(noteNumbers(try parse(try #require(tracks["A"]), start: startTime)) == [60, 60])
+        }
+    }
+
+    @Test(arguments: [
+        (UInt8(1), 1), (7, 7), (63, 63), (64, 0), (65, -63), (126, -2), (127, -1), (0, 0)
+    ])
+    func decodesTwosComplementKnobDelta(value: UInt8, expected: Int) {
+        #expect(RecordingMIDIInput.decodeDelta(value) == expected)
+    }
+
+    @Test func decodesLegacyDeviceTriggersWithoutAKnob() throws {
+        let data = Data(#"{"A":{"start":{"kind":"note","number":60},"stop":{"kind":"cc","number":20}}}"#.utf8)
+        let mappings = try JSONDecoder().decode([String: SettingsStore.DeviceTriggers].self, from: data)
+        #expect(mappings["A"] == .init(start: .init(kind: .note, number: 60), stop: .init(kind: .cc, number: 20)))
+        #expect(mappings["A"]?.bpmKnobCC == nil)
+    }
+
+    @Test @MainActor func persistsAndClearsKnobWithoutDiscardingTransport() throws {
+        let name = "net.ceinfactory.app.impromptu.knob-tests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        let settings = SettingsStore(defaults: defaults)
+        let start = SettingsStore.TriggerEvent(kind: .cc, number: 20)
+        settings.startLearning(source: "A", role: .start)
+        settings.learnTrigger(start, for: try #require(settings.learningTarget))
+        settings.startLearning(source: "A", role: .bpmKnob)
+        settings.learnTrigger(.init(kind: .cc, number: 24), for: try #require(settings.learningTarget))
+        let loaded = SettingsStore(defaults: defaults)
+        #expect(loaded.deviceTriggers["A"] == .init(start: start, bpmKnobCC: 24))
+
+        loaded.clearTrigger(source: "A", role: .bpmKnob)
+        #expect(SettingsStore(defaults: defaults).deviceTriggers["A"] == .init(start: start))
+    }
+
+    @Test @MainActor func learnsOnlyCCForKnobWithRequestIdentityAndUpdatesRouting() async throws {
+        try await withStore(mode: .dialog) { store, _, _, settings in
+            settings.startLearning(source: "A", role: .bpmKnob)
+            let old = try #require(settings.learningTarget)
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 80), hostTime: 100, source: "A")
+            store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 7), hostTime: 110, source: "B")
+            await drainMainQueue()
+            #expect(settings.learningTarget?.id == old.id)
+            #expect(settings.deviceTriggers.isEmpty)
+
+            store.receiveMIDI(.controlChange(channel: 0, controller: 23, value: 7), hostTime: 120, source: "A")
+            settings.startLearning(source: "A", role: .bpmKnob)
+            await drainMainQueue()
+            #expect(settings.isLearning(source: "A", role: .bpmKnob))
+            #expect(settings.deviceTriggers.isEmpty)
+
+            store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 0), hostTime: 130, source: "A")
+            await drainMainQueue()
+            #expect(settings.learningTarget == nil)
+            #expect(settings.deviceTriggers["A"]?.bpmKnobCC == 24)
+
+            store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 7), hostTime: 140, source: "A")
+            await drainMainQueue()
+            #expect(store.session.effectiveTempo == 127)
+            settings.clearTrigger(source: "A", role: .bpmKnob)
+            #expect(settings.deviceTriggers["A"] == nil)
+            store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 7), hostTime: 150, source: "A")
+            await drainMainQueue()
+            #expect(store.session.effectiveTempo == 127)
+        }
+    }
+
+    @Test(arguments: [(238, UInt8(5), 240), (42, UInt8(123), 40)])
+    @MainActor func clampsKnobTempoAndResetsOnSelectionAndEdit(base: Int, value: UInt8, expected: Int) async throws {
+        try await withStore(mode: .dialog) { store, manager, _, _ in
+            var initial = manager.getDefault()
+            initial.tempo.bpm = base
+            try manager.save(initial)
+            var next = Template.makeDefault()
+            next.name = "Alternate"
+            next.tempo.bpm = 90
+            try manager.save(next)
+            store.updateMIDIRouting(disabledSources: [], learningTarget: nil, triggers: ["A": .init(bpmKnobCC: 24)])
+            let knob = MIDIEvent.controlChange(channel: 0, controller: 24, value: value)
+            store.receiveMIDI(knob, hostTime: 100, source: "B")
+            await drainMainQueue()
+            #expect(store.session.effectiveTempo == base)
+            store.receiveMIDI(knob, hostTime: 110, source: "A")
+            await drainMainQueue()
+            #expect(store.session.effectiveTempo == expected)
+
+            #expect(store.selectTemplate(id: next.id))
+            await drainMainQueue()
+            #expect(store.session.effectiveTempo == 90)
+
+            store.receiveMIDI(knob, hostTime: 120, source: "A")
+            next.name = "Edited alternate"
+            try manager.save(next)
+            await drainMainQueue()
+            #expect(store.session.effectiveTempo == 90)
+
+            store.receiveMIDI(knob, hostTime: 130, source: "A")
+            #expect(store.selectTemplate(id: next.id))
+            await drainMainQueue()
+            #expect(store.session.effectiveTempo == 90)
+        }
+    }
+
+    @Test(arguments: [SettingsStore.SaveMode.dialog, .auto])
+    @MainActor func savesFreeTempoCapturedAtStartAndResetsWhenStopped(mode: SettingsStore.SaveMode) async throws {
+        try await withStore(mode: mode) { store, manager, _, _ in
+            var template = manager.getDefault()
+            template.tempo.isFreeTempo = true
+            try manager.save(template)
+            store.updateMIDIRouting(disabledSources: [], learningTarget: nil, triggers: ["A": .init(bpmKnobCC: 24)])
+            let knob = MIDIEvent.controlChange(channel: 0, controller: 24, value: 7)
+            store.receiveMIDI(knob, hostTime: 100, source: "A")
+            store.startRecording(hostTime: 110)
+            store.receiveMIDI(knob, hostTime: 120, source: "A")
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 90), hostTime: 130, source: "A")
+            await drainMainQueue()
+            #expect(store.session.state == .recording)
+            #expect(store.session.effectiveTempo == 127)
+
+            store.stopRecording(hostTime: 140)
+            await drainMainQueue()
+            #expect(store.session.state == .idle)
+            #expect(store.session.effectiveTempo == 120)
+            if mode == .dialog {
+                #expect(store.defaultBPM == 127)
+                let id = try #require(store.pendingSaveItemID)
+                store.cancelSave()
+                #expect(store.session.effectiveTempo == 120)
+                store.retrySave(itemID: id)
+                #expect(store.defaultBPM == 127)
+                store.savePending(bpm: store.defaultBPM)
+            }
+            let url = try #require(store.items.first?.savedURLs.first)
+            let saved = try MIDIFileReader.parse(url: url)
+            #expect(saved.bpm == 127)
+            #expect(controllerNumbers(saved).isEmpty)
+        }
+    }
+
+    @Test @MainActor func cancellingWaitingResetsKnobTempoAndDiscardsItsCapture() async throws {
+        try await withStore(mode: .dialog) { store, manager, _, _ in
+            var template = manager.getDefault()
+            template.recordingStartMode = .firstNote
+            try manager.save(template)
+            store.updateMIDIRouting(disabledSources: [], learningTarget: nil, triggers: ["A": .init(bpmKnobCC: 24)])
+            store.startRecording(hostTime: 100)
+            store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 7), hostTime: 110, source: "A")
+            await drainMainQueue()
+            #expect(store.session.state == .waitingForFirstNote)
+            #expect(store.session.effectiveTempo == 127)
+
+            store.stopRecording(hostTime: 120)
+            store.startRecording(hostTime: 130)
+            await drainMainQueue()
+            #expect(store.session.state == .waitingForFirstNote)
+            #expect(store.session.effectiveTempo == 120)
+            #expect(store.items.isEmpty)
+        }
+    }
+
+    @Test(arguments: [
+        (UInt64(1_300_000_000), UInt32(1372)),
+        (UInt64(1_500_000_000), UInt32(0)),
+        (UInt64(3_000_000_000), UInt32(1584))
+    ])
+    @MainActor func waitingTempoRetimesClicksAndAlignsFirstNote(firstNoteNanos: UInt64, expectedTick: UInt32) async throws {
+        var grids: [MetronomeGrid?] = []
+        try await withStore(mode: .auto, setMetronomeGrid: { grids.append($0) }) { store, manager, _, _ in
+            var template = manager.getDefault()
+            template.recordingStartMode = .firstNote
+            template.metronomeEnabled = true
+            try manager.save(template)
+            store.updateMIDIRouting(disabledSources: [], learningTarget: nil, triggers: ["A": .init(bpmKnobCC: 24)])
+            let origin: UInt64 = 100
+            store.startRecording(hostTime: origin)
+            store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 5),
+                              hostTime: origin + hostTicks(forNanoseconds: 1_200_000_000), source: "A")
+            store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 7),
+                              hostTime: origin + hostTicks(forNanoseconds: 1_250_000_000), source: "A")
+            store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 32),
+                              hostTime: origin + hostTicks(forNanoseconds: 1_250_000_000), source: "B")
+            await drainMainQueue()
+
+            #expect(store.session.state == .waitingForFirstNote)
+            #expect(store.session.effectiveTempo == 132)
+            #expect(grids.count == 3)
+            let old = try #require(grids.first.flatMap { $0 })
+            let retimed = try #require(grids.last.flatMap { $0 })
+            #expect(old.beatInterval == 0.5)
+            #expect(retimed.origin == old.hostTime(forBeat: 3))
+            #expect(retimed.accent(forBeat: 0) == .downbeat)
+            #expect(retimed.beatInterval == 60.0 / 132)
+            let barLength = Double(retimed.hostTime(forBeat: 4) - retimed.origin) / MetronomeGrid.hostTicksPerSecond
+            #expect(abs(barLength - 4 * 60.0 / 132) < 0.000_001)
+
+            let note = origin + hostTicks(forNanoseconds: firstNoteNanos)
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 90), hostTime: note, source: "A")
+            store.receiveMIDI(.noteOn(channel: 0, note: 65, velocity: 90), hostTime: note, source: "B")
+            store.stopRecording(hostTime: note + hostTicks(forNanoseconds: 100_000_000))
+            await drainMainQueue()
+            #expect(grids.suffix(2) == [retimed, nil])
+
+            let urls = try #require(store.items.first?.savedURLs)
+            let a = try #require(urls.first { $0.lastPathComponent.hasSuffix("_A.mid") })
+            let b = try #require(urls.first { $0.lastPathComponent.hasSuffix("_B.mid") })
+            let take = try MIDIFileReader.parse(url: a)
+            #expect(take.bpm == 132)
+            #expect(take.ppqn == 480)
+            #expect(take.tickEvents.dropFirst().first?.absoluteTick == expectedTick)
+            #expect(controllerNumbers(take).isEmpty)
+            #expect(controllerNumbers(try MIDIFileReader.parse(url: b)) == [24])
         }
     }
 

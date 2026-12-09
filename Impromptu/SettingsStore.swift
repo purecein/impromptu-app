@@ -16,7 +16,7 @@ final class SettingsStore: ObservableObject {
     /// BPM 다이얼로그 기본값 + 자동 저장 시 사용되는 BPM (20–300)
     @Published var defaultBPM: Int = 120
 
-    /// 장치별 시작/종료 트리거
+    /// 장치별 시작·종료 트리거와 BPM 노브
     @Published private(set) var deviceTriggers: [String: DeviceTriggers] = [:]
 
     /// MIDI Learn 진행 중인 대상 (nil = 미진행)
@@ -69,15 +69,16 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    /// 장치 하나의 시작/종료 트리거 쌍
+    /// 장치 하나의 트리거와 노브 매핑
     struct DeviceTriggers: Codable, Equatable {
         var start: TriggerEvent? = nil
         var stop:  TriggerEvent? = nil
+        var bpmKnobCC: UInt8? = nil
     }
 
     /// MIDI Learn 대상 (장치 + 역할)
     struct LearningTarget: Equatable, Sendable {
-        enum Role: Equatable, Sendable { case start, stop }
+        enum Role: Equatable, Sendable { case start, stop, bpmKnob }
         let id = UUID()
         let sourceName: String
         let role:       Role
@@ -153,6 +154,9 @@ final class SettingsStore: ObservableObject {
         switch target.role {
         case .start: triggers.start = trigger
         case .stop:  triggers.stop  = trigger
+        case .bpmKnob:
+            guard trigger.kind == .cc else { return }
+            triggers.bpmKnobCC = trigger.number
         }
         deviceTriggers[source] = triggers
         learningTarget = nil
@@ -164,9 +168,9 @@ final class SettingsStore: ObservableObject {
         switch role {
         case .start: triggers.start = nil
         case .stop:  triggers.stop  = nil
+        case .bpmKnob: triggers.bpmKnobCC = nil
         }
-        // 시작·종료 모두 nil이면 장치 항목 자체 제거
-        if triggers.start == nil && triggers.stop == nil {
+        if triggers == DeviceTriggers() {
             deviceTriggers.removeValue(forKey: source)
         } else {
             deviceTriggers[source] = triggers

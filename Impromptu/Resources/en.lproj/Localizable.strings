@@ -68,6 +68,7 @@
 // Templates
 "templates.list.title" = "Template List";
 "templates.list.bpm %lld" = "%lld BPM";
+"studio.session.adjusted_bpm %lld" = "%lld BPM ●";
 "templates.new" = "New Template";
 "templates.edit" = "Edit";
 "templates.editor.title %@" = "Edit Template — %@";
@@ -121,6 +122,9 @@
 "settings.midi.trigger.start"    = "Start";
 "settings.midi.trigger.stop"     = "Stop";
 /* %1$@ = device name, %2$@ = role (start/stop) */
+"settings.midi.trigger.bpm_knob" = "BPM knob";
+"settings.midi.trigger.bpm_knob.unassigned" = "CC #__ (Unassigned)";
+"settings.midi.trigger.bpm_knob.learn_hint" = "Turn the knob on %1$@ to use for BPM";
 "settings.midi.trigger.learn_hint" = "Press the button on %1$@ to use as %2$@";
 "settings.midi.trigger.role.start" = "start";
 "settings.midi.trigger.role.stop"  = "stop";

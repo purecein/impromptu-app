@@ -5,7 +5,7 @@ enum SessionStatus: Equatable {
 
     init(state: RecordingSession.State) {
         switch state {
-        case .idle, .stopped: self = .idle
+        case .idle: self = .idle
         case .waitingForFirstNote: self = .waitingForFirstNote
         case .recording: self = .recording
         }
@@ -29,8 +29,10 @@ enum SessionStatus: Equatable {
 }
 
 enum SessionSummary {
-    static func tempoLine(for template: Template) -> String {
-        let bpm = String(localized: "templates.list.bpm \(template.tempo.bpm)")
+    static func tempoLine(for template: Template, effectiveTempo: Int) -> String {
+        let bpm = effectiveTempo == template.tempo.bpm
+            ? String(localized: "templates.list.bpm \(effectiveTempo)")
+            : String(localized: "studio.session.adjusted_bpm \(effectiveTempo)")
         if template.tempo.isFreeTempo {
             return String(localized: "templates.free_tempo") + " · " + bpm
         }
@@ -120,7 +122,7 @@ struct CurrentSessionCard: View {
                             .disabled(status == .recording)
                         }
                 }
-                Text(SessionSummary.tempoLine(for: template))
+                Text(SessionSummary.tempoLine(for: template, effectiveTempo: store.session.effectiveTempo))
                     .monospacedDigit()
                 Text(SessionSummary.presetLine(for: template))
                     .foregroundStyle(.secondary)

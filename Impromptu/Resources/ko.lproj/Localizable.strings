@@ -68,6 +68,7 @@
 // Templates
 "templates.list.title" = "템플릿 목록";
 "templates.list.bpm %lld" = "%lld BPM";
+"studio.session.adjusted_bpm %lld" = "%lld BPM ●";
 "templates.new" = "새 템플릿";
 "templates.edit" = "편집";
 "templates.editor.title %@" = "템플릿 편집 — %@";
@@ -121,6 +122,9 @@
 "settings.midi.trigger.start"    = "시작";
 "settings.midi.trigger.stop"     = "종료";
 /* %1$@ = 장치명, %2$@ = 역할 (시작/종료) */
+"settings.midi.trigger.bpm_knob" = "BPM 노브";
+"settings.midi.trigger.bpm_knob.unassigned" = "CC #__ (미지정)";
+"settings.midi.trigger.bpm_knob.learn_hint" = "%1$@에서 BPM에 사용할 노브를 돌리세요";
 "settings.midi.trigger.learn_hint" = "%1$@에서 %2$@로 사용할 버튼을 누르세요";
 "settings.midi.trigger.role.start" = "시작";
 "settings.midi.trigger.role.stop"  = "종료";

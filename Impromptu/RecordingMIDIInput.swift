@@ -7,6 +7,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
         let hostTime: UInt64
         let date: Date
         let template: Template
+        let effectiveTempo: Int
         let metronome: MetronomeGrid?
     }
 
@@ -18,10 +19,12 @@ final class RecordingMIDIInput: @unchecked Sendable {
     }
 
     enum Result {
-        case waiting(id: UUID, template: Template, metronome: MetronomeGrid?)
+        case waiting(id: UUID, template: Template, effectiveTempo: Int, metronome: MetronomeGrid?)
         case started(Start)
-        case cancelledWaiting(UUID)
-        case stopped(UUID)
+        case templateChanged(Template)
+        case tempoChanged(Int, metronome: MetronomeGrid?)
+        case cancelledWaiting(UUID, template: Template)
+        case stopped(UUID, template: Template)
         case learned(SettingsStore.TriggerEvent, SettingsStore.LearningTarget)
     }
 
@@ -39,7 +42,8 @@ final class RecordingMIDIInput: @unchecked Sendable {
         let armedHostTime: UInt64
         var template: Template
         var exclusions: [String: RecordingExclusions]
-        var metronome: MetronomeGrid?
+        var grids: [MetronomeGrid]
+        var metronome: MetronomeGrid? { grids.last }
         var controllers: [String: [UInt8: BufferedController]] = [:]
         private var nextOrder = 0
 
@@ -49,7 +53,12 @@ final class RecordingMIDIInput: @unchecked Sendable {
             self.armedHostTime = armedHostTime
             self.template = template
             self.exclusions = exclusions
-            self.metronome = metronome
+            grids = metronome.map { [$0] } ?? []
+        }
+
+        mutating func appendRetimedGrid(_ grid: MetronomeGrid) {
+            if grid.origin == metronome?.origin { grids.removeLast() }
+            grids.append(grid)
         }
 
         mutating func buffer(controller: UInt8, value: UInt8, source: String) {
@@ -67,9 +76,9 @@ final class RecordingMIDIInput: @unchecked Sendable {
     private let lock = NSLock()
     private let now: @Sendable () -> Date
     private var template: Template
+    private var effectiveTempo: Int
     private var disabledSources: Set<String> = []
     private var triggers: [String: SettingsStore.DeviceTriggers] = [:]
-    private var tempoControllers: [String: Set<UInt8>] = [:]
     private var learningTarget: SettingsStore.LearningTarget?
     private var submittedLearnID: UUID?
     private var waiting: Waiting?
@@ -80,27 +89,45 @@ final class RecordingMIDIInput: @unchecked Sendable {
 
     init(template: Template, now: @escaping @Sendable () -> Date) {
         self.template = template
+        effectiveTempo = template.tempo.bpm
         self.now = now
     }
 
     func updateTemplate(_ template: Template, onlyWhenNotRecording: Bool = false, publish: (Result) -> Void) -> Bool {
         lock.withLock {
             guard !isShuttingDown, !onlyWhenNotRecording || active == nil else { return false }
-            guard self.template != template else { return true }
+            let changed = self.template != template
             self.template = template
+            guard active == nil, changed || effectiveTempo != template.tempo.bpm else { return true }
+            let tempoChanged = effectiveTempo != template.tempo.bpm
+            effectiveTempo = template.tempo.bpm
             if var waiting {
                 waiting.template = template
                 waiting.exclusions = snapshotExclusions()
                 switch template.recordingStartMode {
                 case .firstNote:
-                    waiting.metronome = MetronomeGrid(template: template, origin: waiting.armedHostTime)
+                    let base = MetronomeGrid(template: template, origin: waiting.armedHostTime)
+                    if let base, let previous = waiting.metronome {
+                        if tempoChanged {
+                            waiting.appendRetimedGrid(previous.retimed(to: effectiveTempo, meter: template.timeSignature,
+                                                                      at: mach_absolute_time()))
+                        } else if !base.hasSameTiming(as: previous) {
+                            waiting.grids = [base]
+                        }
+                    } else {
+                        waiting.grids = base.map { [$0] } ?? []
+                    }
                     self.waiting = waiting
-                    publish(.waiting(id: waiting.id, template: template, metronome: waiting.metronome))
+                    publish(.waiting(id: waiting.id, template: template, effectiveTempo: effectiveTempo,
+                                     metronome: waiting.metronome))
                 case .immediate:
                     let time = mach_absolute_time()
-                    waiting.metronome = MetronomeGrid(template: template, origin: time)
+                    let grid = MetronomeGrid(template: template, origin: time, bpm: effectiveTempo)
+                    waiting.grids = grid.map { [$0] } ?? []
                     beginRecording(from: waiting, at: time, publish: publish)
                 }
+            } else {
+                publish(.templateChanged(template))
             }
             return true
         }
@@ -109,15 +136,13 @@ final class RecordingMIDIInput: @unchecked Sendable {
     func updateRouting(
         disabledSources: Set<String>,
         learningTarget: SettingsStore.LearningTarget?,
-        triggers: [String: SettingsStore.DeviceTriggers],
-        tempoControllers: [String: Set<UInt8>] = [:]
+        triggers: [String: SettingsStore.DeviceTriggers]
     ) {
         lock.withLock {
             if self.learningTarget?.id != learningTarget?.id { submittedLearnID = nil }
             self.disabledSources = disabledSources
             self.learningTarget = learningTarget
             self.triggers = triggers
-            self.tempoControllers = tempoControllers
         }
     }
 
@@ -130,7 +155,8 @@ final class RecordingMIDIInput: @unchecked Sendable {
             guard !isShuttingDown else { return }
             if let target = learningTarget, target.sourceName == source {
                 let (trigger, pressed) = Self.triggerInput(event)
-                if pressed, let trigger, submittedLearnID != target.id {
+                if let trigger, submittedLearnID != target.id,
+                   (target.role == .bpmKnob ? trigger.kind == .cc : pressed) {
                     submittedLearnID = target.id
                     publish(.learned(trigger, target))
                 }
@@ -142,6 +168,10 @@ final class RecordingMIDIInput: @unchecked Sendable {
 
             let time = hostTime == 0 ? mach_absolute_time() : hostTime
             if let mapping = triggers[source] {
+                if case .controlChange(_, let controller, let value) = event, controller == mapping.bpmKnobCC {
+                    adjustTempo(value, at: time, publish: publish)
+                    return
+                }
                 let (trigger, pressed) = Self.triggerInput(event)
                 if let trigger, trigger == mapping.start {
                     if pressed { start(at: time, date: now(), publish: publish) }
@@ -155,9 +185,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
             if let armedHostTime = waiting?.armedHostTime, time >= armedHostTime {
                 switch event {
                 case .controlChange(_, let controller, let value):
-                    if tempoControllers[source]?.contains(controller) != true {
-                        waiting?.buffer(controller: controller, value: value, source: source)
-                    }
+                    waiting?.buffer(controller: controller, value: value, source: source)
                 case .noteOn(_, let note, let velocity):
                     if velocity > 0, let waiting, waiting.exclusions[source]?.notes.contains(note) != true {
                         beginRecording(from: waiting, at: time, publish: publish)
@@ -210,14 +238,15 @@ final class RecordingMIDIInput: @unchecked Sendable {
               let track = template.tracks.first else { return }
         let id = UUID()
         let exclusions = snapshotExclusions()
-        let metronome = MetronomeGrid(template: template, origin: time)
+        let metronome = MetronomeGrid(template: template, origin: time, bpm: effectiveTempo)
         if template.recordingStartMode == .firstNote {
             waiting = Waiting(id: id, armedHostTime: time, template: template, exclusions: exclusions,
                               metronome: metronome)
-            publish(.waiting(id: id, template: template, metronome: metronome))
+            publish(.waiting(id: id, template: template, effectiveTempo: effectiveTempo, metronome: metronome))
             return
         }
-        let start = Start(id: id, hostTime: time, date: date, template: template, metronome: metronome)
+        let start = Start(id: id, hostTime: time, date: date, template: template,
+                          effectiveTempo: effectiveTempo, metronome: metronome)
         active = Active(start: start, capture: RecordingCapture(startHostTime: time, track: track, exclusions: exclusions))
         publish(.started(start))
     }
@@ -226,8 +255,8 @@ final class RecordingMIDIInput: @unchecked Sendable {
     private func beginRecording(from waiting: Waiting, at time: UInt64, publish: (Result) -> Void) {
         guard let track = waiting.template.tracks.first else { return }
         let start = Start(id: waiting.id, hostTime: time, date: now(), template: waiting.template,
-                          metronome: waiting.metronome)
-        let fileOrigin = waiting.metronome?.barStart(containing: time) ?? time
+                          effectiveTempo: effectiveTempo, metronome: waiting.metronome)
+        let fileOrigin = MetronomeGrid.fileOrigin(forFirstNote: time, grids: waiting.grids)
         var capture = RecordingCapture(startHostTime: fileOrigin, track: track, exclusions: waiting.exclusions)
         for (source, controllers) in waiting.controllers where !disabledSources.contains(source) {
             let liveExclusions = exclusions(for: source)
@@ -244,15 +273,26 @@ final class RecordingMIDIInput: @unchecked Sendable {
     }
 
     private func snapshotExclusions() -> [String: RecordingExclusions] {
-        var result = triggers.mapValues { RecordingExclusions(triggers: $0) }
-        for (source, controllers) in tempoControllers {
-            result[source, default: RecordingExclusions(triggers: .init())].controllers.formUnion(controllers)
-        }
-        return result
+        triggers.mapValues { RecordingExclusions(triggers: $0) }
     }
 
     private func exclusions(for source: String) -> RecordingExclusions {
-        RecordingExclusions(triggers: triggers[source] ?? .init(), tempoControllers: tempoControllers[source] ?? [])
+        RecordingExclusions(triggers: triggers[source] ?? .init())
+    }
+
+    static func decodeDelta(_ value: UInt8) -> Int {
+        guard value != 64, value < 128 else { return 0 }
+        return value < 64 ? Int(value) : Int(value) - 128
+    }
+
+    private func adjustTempo(_ value: UInt8, at time: UInt64, publish: (Result) -> Void) {
+        guard active == nil, time >= (waiting?.armedHostTime ?? lastStopHostTime) else { return }
+        let bpm = min(max(effectiveTempo + Self.decodeDelta(value), 40), 240)
+        guard bpm != effectiveTempo else { return }
+        effectiveTempo = bpm
+        let grid = waiting?.metronome?.retimed(to: bpm, at: time)
+        if let grid { waiting?.appendRetimedGrid(grid) }
+        publish(.tempoChanged(bpm, metronome: grid))
     }
 
     // Detach the old buffer before the next input can acquire the lock.
@@ -261,7 +301,8 @@ final class RecordingMIDIInput: @unchecked Sendable {
             guard time >= waiting.armedHostTime else { return }
             self.waiting = nil
             lastStopHostTime = time
-            publish(.cancelledWaiting(waiting.id))
+            effectiveTempo = template.tempo.bpm
+            publish(.cancelledWaiting(waiting.id, template: template))
             return
         }
         guard let finished = active, time >= finished.start.hostTime else { return }
@@ -270,7 +311,8 @@ final class RecordingMIDIInput: @unchecked Sendable {
         // Keep the finalized capture available until main queue delivery or termination claims it.
         pendingStops.append(Stop(start: finished.start, hostTime: time, date: now(),
                                  capture: finished.capture))
-        publish(.stopped(finished.start.id))
+        effectiveTempo = template.tempo.bpm
+        publish(.stopped(finished.start.id, template: template))
     }
 
     private static func triggerInput(_ event: MIDIEvent) -> (SettingsStore.TriggerEvent?, pressed: Bool) {
