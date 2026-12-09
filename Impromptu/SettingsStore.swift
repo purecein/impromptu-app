@@ -29,6 +29,7 @@ final class SettingsStore: ObservableObject {
 
     /// 선택된 출력 장치 UID ("" = 시스템 기본값)
     @Published var outputDeviceUID: String = ""
+    @Published private(set) var metronomeVolume: Double = 0.7
 
     // MARK: - Save mode / path
 
@@ -88,6 +89,7 @@ final class SettingsStore: ObservableObject {
         static let disabledSources    = "settings.disabledSources"
         static let deviceTriggers     = "settings.deviceTriggers"
         static let outputDeviceUID    = "settings.outputDeviceUID"
+        static let metronomeVolume    = "settings.metronomeVolume"
         static let saveMode           = "settings.saveMode"
         static let saveDirectory      = "settings.saveDirectory"
         static let playRecordingSound = "settings.playRecordingSound"
@@ -174,6 +176,14 @@ final class SettingsStore: ObservableObject {
 
     // MARK: - Persistence
 
+    func setMetronomeVolume(_ volume: Double) {
+        guard volume.isFinite else { return }
+        let clamped = min(max(volume, 0), 1)
+        guard clamped != metronomeVolume else { return }
+        metronomeVolume = clamped
+        defaults.set(clamped, forKey: Keys.metronomeVolume)
+    }
+
     func persist() {
         if let data = try? JSONEncoder().encode(Array(disabledSources)) {
             defaults.set(data, forKey: Keys.disabledSources)
@@ -207,6 +217,9 @@ final class SettingsStore: ObservableObject {
         }
 
         outputDeviceUID = defaults.string(forKey: Keys.outputDeviceUID) ?? ""
+        if let volume = defaults.object(forKey: Keys.metronomeVolume) as? Double, volume.isFinite {
+            metronomeVolume = min(max(volume, 0), 1)
+        }
         if let raw  = defaults.string(forKey: Keys.saveMode),
            let mode = SaveMode(rawValue: raw) { saveMode = mode }
         if let path = defaults.string(forKey: Keys.saveDirectory) {

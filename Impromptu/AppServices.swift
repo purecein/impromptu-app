@@ -20,12 +20,16 @@ final class AppServices: ObservableObject {
         let (templates, store) = MainActor.assumeIsolated { [settings, audioEngine] in
             let templates = TemplateManager()
             let store = RecordingStore(templateManager: templates, settings: settings,
-                                       applyLivePreset: audioEngine.applyLivePreset)
+                                       applyLivePreset: audioEngine.applyLivePreset,
+                                       setMetronomeGrid: audioEngine.metronome.setGrid)
             return (templates, store)
         }
         templateManager = templates
         recordingStore = store
         midiPlayer.audioEngine = audioEngine
+        settings.$metronomeVolume
+            .sink { [metronome = audioEngine.metronome] in metronome.setVolume($0) }
+            .store(in: &cancellables)
 
         // 다운로드 완료 → 사운드폰트 목록 재검색
         sfDownloader.onCompleted = { [weak self] _ in
@@ -46,8 +50,11 @@ final class AppServices: ObservableObject {
             forName: NSApplication.willTerminateNotification,
             object:  nil,
             queue:   .main
-        ) { [weak store] _ in
-            MainActor.assumeIsolated { store?.prepareForTermination() }
+        ) { [weak store, weak audioEngine] _ in
+            MainActor.assumeIsolated {
+                store?.prepareForTermination()
+                audioEngine?.metronome.stop()
+            }
         }
 
         // 자식 objectWillChange → AppServices로 전파 (MenuBarExtra label 갱신 등)

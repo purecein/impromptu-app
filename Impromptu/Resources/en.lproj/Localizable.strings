@@ -130,6 +130,8 @@
 "settings.audio.section.output"  = "Output";
 "settings.audio.output_device"   = "Output Device";
 "settings.audio.system_default"  = "System Default";
+"settings.audio.metronome_volume" = "Metronome Volume";
+"settings.audio.metronome_help" = "Move the slider to hear a click. This volume applies to all templates.";
 
 // MARK: - Settings › Save
 

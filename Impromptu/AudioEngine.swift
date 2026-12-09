@@ -30,6 +30,7 @@ final class AudioEngine: ObservableObject {
     private let engine          = AVAudioEngine()
     private let sampler         = AVAudioUnitSampler()  // 실시간 MIDI 입력 전용
     private let playbackSampler = AVAudioUnitSampler()  // MIDI 파일 재생 전용
+    let metronome: Metronome
     private var hasAppliedLivePreset = false
 
     // MARK: - 상수
@@ -48,6 +49,7 @@ final class AudioEngine: ObservableObject {
     // MARK: - init
 
     init() {
+        metronome = Metronome(engine: engine)
         engine.attach(sampler)
         engine.connect(sampler, to: engine.mainMixerNode, format: nil)
         // 재생 전용 샘플러: 메인 믹서에 연결하되 @Published 상태와 무관하게 동작
@@ -301,6 +303,8 @@ final class AudioEngine: ObservableObject {
 
     func setOutputDevice(uid: String) {
         guard let device = outputDevices.first(where: { $0.uid == uid }) else { return }
+        metronome.suspend()
+        defer { metronome.resume() }
         engine.stop()
         do {
             try engine.outputNode.auAudioUnit.setDeviceID(device.deviceID)
@@ -326,6 +330,8 @@ final class AudioEngine: ObservableObject {
         AudioObjectGetPropertyData(
             AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &defaultID)
 
+        metronome.suspend()
+        defer { metronome.resume() }
         engine.stop()
         do {
             try engine.outputNode.auAudioUnit.setDeviceID(defaultID)

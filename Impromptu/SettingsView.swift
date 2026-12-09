@@ -191,6 +191,23 @@ struct SettingsView: View {
                     else           { audioEngine.setOutputDevice(uid: uid) }
                     settings.persist()
                 }
+
+                Slider(value: Binding(
+                    get: { settings.metronomeVolume },
+                    set: { volume in
+                        settings.setMetronomeVolume(volume)
+                        audioEngine.metronome.previewVolume()
+                    }
+                ), in: 0...1) {
+                    Text("settings.audio.metronome_volume")
+                } minimumValueLabel: {
+                    Image(systemName: "speaker.wave.1").accessibilityHidden(true)
+                } maximumValueLabel: {
+                    Image(systemName: "speaker.wave.3").accessibilityHidden(true)
+                }
+                Text("settings.audio.metronome_help")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

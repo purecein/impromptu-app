@@ -7,6 +7,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
         let hostTime: UInt64
         let date: Date
         let template: Template
+        let metronome: MetronomeGrid?
     }
 
     struct Stop {
@@ -17,7 +18,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
     }
 
     enum Result {
-        case waiting(id: UUID, template: Template)
+        case waiting(id: UUID, template: Template, metronome: MetronomeGrid?)
         case started(Start)
         case cancelledWaiting(UUID)
         case stopped(UUID)
@@ -38,14 +39,17 @@ final class RecordingMIDIInput: @unchecked Sendable {
         let armedHostTime: UInt64
         var template: Template
         var exclusions: [String: RecordingExclusions]
+        var metronome: MetronomeGrid?
         var controllers: [String: [UInt8: BufferedController]] = [:]
         private var nextOrder = 0
 
-        init(id: UUID, armedHostTime: UInt64, template: Template, exclusions: [String: RecordingExclusions]) {
+        init(id: UUID, armedHostTime: UInt64, template: Template, exclusions: [String: RecordingExclusions],
+             metronome: MetronomeGrid?) {
             self.id = id
             self.armedHostTime = armedHostTime
             self.template = template
             self.exclusions = exclusions
+            self.metronome = metronome
         }
 
         mutating func buffer(controller: UInt8, value: UInt8, source: String) {
@@ -89,10 +93,13 @@ final class RecordingMIDIInput: @unchecked Sendable {
                 waiting.exclusions = snapshotExclusions()
                 switch template.recordingStartMode {
                 case .firstNote:
+                    waiting.metronome = MetronomeGrid(template: template, origin: waiting.armedHostTime)
                     self.waiting = waiting
-                    publish(.waiting(id: waiting.id, template: template))
+                    publish(.waiting(id: waiting.id, template: template, metronome: waiting.metronome))
                 case .immediate:
-                    beginRecording(from: waiting, at: mach_absolute_time(), publish: publish)
+                    let time = mach_absolute_time()
+                    waiting.metronome = MetronomeGrid(template: template, origin: time)
+                    beginRecording(from: waiting, at: time, publish: publish)
                 }
             }
             return true
@@ -158,7 +165,11 @@ final class RecordingMIDIInput: @unchecked Sendable {
                 default: break
                 }
             }
-            active?.capture.append(event, hostTime: time, source: source)
+            // The file origin can precede the actual first note. Keep rejecting late
+            // packets from before the transition, as in a first-note session without clicks.
+            if let start = active?.start.hostTime, time >= start {
+                active?.capture.append(event, hostTime: time, source: source)
+            }
         }
     }
 
@@ -199,12 +210,14 @@ final class RecordingMIDIInput: @unchecked Sendable {
               let track = template.tracks.first else { return }
         let id = UUID()
         let exclusions = snapshotExclusions()
+        let metronome = MetronomeGrid(template: template, origin: time)
         if template.recordingStartMode == .firstNote {
-            waiting = Waiting(id: id, armedHostTime: time, template: template, exclusions: exclusions)
-            publish(.waiting(id: id, template: template))
+            waiting = Waiting(id: id, armedHostTime: time, template: template, exclusions: exclusions,
+                              metronome: metronome)
+            publish(.waiting(id: id, template: template, metronome: metronome))
             return
         }
-        let start = Start(id: id, hostTime: time, date: date, template: template)
+        let start = Start(id: id, hostTime: time, date: date, template: template, metronome: metronome)
         active = Active(start: start, capture: RecordingCapture(startHostTime: time, track: track, exclusions: exclusions))
         publish(.started(start))
     }
@@ -212,15 +225,17 @@ final class RecordingMIDIInput: @unchecked Sendable {
     // Called only under lock. Seed every device at the shared origin before the triggering note is appended.
     private func beginRecording(from waiting: Waiting, at time: UInt64, publish: (Result) -> Void) {
         guard let track = waiting.template.tracks.first else { return }
-        let start = Start(id: waiting.id, hostTime: time, date: now(), template: waiting.template)
-        var capture = RecordingCapture(startHostTime: time, track: track, exclusions: waiting.exclusions)
+        let start = Start(id: waiting.id, hostTime: time, date: now(), template: waiting.template,
+                          metronome: waiting.metronome)
+        let fileOrigin = waiting.metronome?.barStart(containing: time) ?? time
+        var capture = RecordingCapture(startHostTime: fileOrigin, track: track, exclusions: waiting.exclusions)
         for (source, controllers) in waiting.controllers where !disabledSources.contains(source) {
             let liveExclusions = exclusions(for: source)
             // Preserve the arrival order of the last values, including related CC sequences.
             for (controller, buffered) in controllers.sorted(by: { $0.value.order < $1.value.order })
             where RecordingExclusions.recordsController(controller, excluding: liveExclusions) {
                 capture.append(.controlChange(channel: 0, controller: controller, value: buffered.value),
-                               hostTime: time, source: source)
+                               hostTime: fileOrigin, source: source)
             }
         }
         self.waiting = nil

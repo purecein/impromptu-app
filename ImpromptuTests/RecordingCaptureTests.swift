@@ -220,12 +220,173 @@ struct RecordingCaptureTests {
         #expect(result.tickEvents.allSatisfy { channel(of: $0.event) == 15 })
     }
 
+    @Test func metronomeGridUsesDenominatorAndMeterAccents() throws {
+        let meters: [(Int, Int, Double, [MetronomeGrid.Accent])] = [
+            (4, 4, 0.5, [.downbeat, .ordinary, .ordinary, .ordinary]),
+            (3, 4, 0.5, [.downbeat, .ordinary, .ordinary]),
+            (6, 8, 0.25, [.downbeat, .ordinary, .ordinary, .secondary, .ordinary, .ordinary]),
+            (7, 8, 0.25, [.downbeat, .ordinary, .ordinary, .ordinary, .ordinary, .ordinary, .ordinary]),
+            (2, 2, 1.0, [.downbeat, .ordinary])
+        ]
+        for (numerator, denominator, interval, accents) in meters {
+            var template = Template.makeDefault()
+            template.metronomeEnabled = true
+            template.timeSignature = TimeSignature(numerator: numerator, denominator: denominator)
+            let grid = try #require(MetronomeGrid(template: template, origin: 100))
+            #expect(grid.beatInterval == interval)
+            #expect(grid.hostTime(forBeat: 1) == 100 + hostTicks(forNanoseconds: UInt64(interval * 1e9)))
+            #expect((0..<numerator).map { grid.accent(forBeat: $0) } == accents)
+            #expect(grid.accent(forBeat: numerator) == .downbeat)
+        }
+    }
+
+    @Test func metronomeHostScheduleHasNoSampleDriftAcrossOneMinute() throws {
+        var template = Template.makeDefault()
+        template.metronomeEnabled = true
+        let origin: UInt64 = 10_000_001
+        let grid = try #require(MetronomeGrid(template: template, origin: origin))
+        for index in 0...120 {
+            let elapsedTicks = grid.hostTime(forBeat: index) - origin
+            let sample = Int((Double(elapsedTicks) / MetronomeGrid.hostTicksPerSecond * 48_000).rounded())
+            #expect(sample == index * 24_000)
+        }
+    }
+
+    @Test func metronomeBarLookupHonorsRoundedHostBoundaries() throws {
+        var template = Template.makeDefault()
+        template.metronomeEnabled = true
+        template.timeSignature = TimeSignature(numerator: 3, denominator: 4)
+        let origin: UInt64 = 1_000
+        let grid = try #require(MetronomeGrid(template: template, origin: origin))
+        let firstBar = origin + hostTicks(forNanoseconds: 1_500_000_000)
+        let note = origin + hostTicks(forNanoseconds: 2_300_000_000)
+        #expect(grid.barStart(containing: note) == firstBar)
+        #expect(grid.barStart(containing: origin + 1) == origin)
+        #expect(grid.barStart(containing: firstBar - 1) == origin)
+        #expect(grid.barStart(containing: firstBar) == firstBar)
+
+        template.tempo.bpm = 137
+        let fractional = try #require(MetronomeGrid(template: template, origin: origin))
+        let roundedBoundary = fractional.hostTime(forBeat: 9)
+        #expect(fractional.barStart(containing: roundedBoundary) == roundedBoundary)
+        #expect(fractional.barStart(containing: roundedBoundary - 1) == fractional.hostTime(forBeat: 6))
+    }
+
+    @Test @MainActor func alignedFirstNoteSeedsCCAtTheSharedBarStart() async throws {
+        var grids: [MetronomeGrid?] = []
+        try await withStore(mode: .auto, setMetronomeGrid: { grids.append($0) }) { store, manager, _, _ in
+            var template = manager.getDefault()
+            template.recordingStartMode = .firstNote
+            template.metronomeEnabled = true
+            template.timeSignature = TimeSignature(numerator: 3, denominator: 4)
+            try manager.save(template)
+            let origin: UInt64 = 1_000
+            let firstNote = origin + hostTicks(forNanoseconds: 2_300_000_000)
+            let secondNote = origin + hostTicks(forNanoseconds: 2_550_500_000)
+            store.startRecording(hostTime: origin)
+            store.receiveMIDI(.controlChange(channel: 0, controller: 64, value: 127), hostTime: origin + 20, source: "A")
+            store.receiveMIDI(.controlChange(channel: 0, controller: 1, value: 55), hostTime: origin + 30, source: "B")
+            await drainMainQueue()
+            #expect(store.session.state == .waitingForFirstNote)
+            let armedGrid = try #require(grids.first ?? nil)
+            #expect(armedGrid.origin == origin)
+
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 100), hostTime: firstNote, source: "A")
+            store.receiveMIDI(.noteOn(channel: 0, note: 59, velocity: 100), hostTime: firstNote - 1, source: "A")
+            store.receiveMIDI(.noteOn(channel: 0, note: 62, velocity: 100), hostTime: secondNote, source: "B")
+            store.stopRecording(hostTime: secondNote + hostTicks(forNanoseconds: 100_000_000))
+            await drainMainQueue()
+            #expect(grids == [armedGrid, armedGrid, nil])
+
+            let urls = try #require(store.items.first?.savedURLs)
+            #expect(urls.count == 2)
+            for (source, controller, expectedNote, tick): (String, UInt8, UInt8, UInt32) in [
+                ("A", 64, 60, 768), ("B", 1, 62, 1_008)
+            ] {
+                let url = try #require(urls.first { $0.lastPathComponent.hasSuffix("_\(source).mid") })
+                let parsed = try MIDIFileReader.parse(url: url)
+                #expect(noteNumbers(parsed) == [expectedNote, expectedNote])
+                #expect(controllerNumbers(parsed) == [controller])
+                #expect(parsed.tickEvents.dropFirst().first?.absoluteTick == 0)
+                #expect(parsed.tickEvents.dropFirst(2).first?.absoluteTick == tick)
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func immediateAndFreeTempoKeepTheirOrigins(freeTempo: Bool) async throws {
+        var grids: [MetronomeGrid?] = []
+        try await withStore(mode: .dialog, setMetronomeGrid: { grids.append($0) }) { store, manager, _, _ in
+            var template = manager.getDefault()
+            template.metronomeEnabled = true
+            template.tempo.isFreeTempo = freeTempo
+            template.recordingStartMode = freeTempo ? .firstNote : .immediate
+            try manager.save(template)
+            let trigger: UInt64 = 100
+            let note = trigger + hostTicks(forNanoseconds: 500_500_000)
+            store.startRecording(hostTime: trigger)
+            await drainMainQueue()
+            #expect(store.session.state == (freeTempo ? .waitingForFirstNote : .recording))
+            if freeTempo { #expect(grids == [nil]) }
+            else { #expect(grids.first.flatMap { $0 }?.origin == trigger) }
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 100), hostTime: note, source: "A")
+            store.stopRecording(hostTime: note + hostTicks(forNanoseconds: 100_000_000))
+            await drainMainQueue()
+
+            let item = try #require(store.items.first)
+            guard case .unsaved(let tracks, let fileOrigin) = item.state else {
+                Issue.record("Expected a take with its original host time")
+                return
+            }
+            #expect(fileOrigin == (freeTempo ? note : trigger))
+            let parsed = try parse(try #require(tracks["A"]), start: fileOrigin)
+            #expect(parsed.tickEvents.dropFirst().first?.absoluteTick == (freeTempo ? 0 : 480))
+            if freeTempo { #expect(grids.allSatisfy { $0 == nil }) }
+        }
+    }
+
+    @Test @MainActor func metronomeStopsOnWaitingCancellationAndTermination() async throws {
+        var grids: [MetronomeGrid?] = []
+        try await withStore(mode: .dialog, setMetronomeGrid: { grids.append($0) }) { store, manager, _, _ in
+            var template = manager.getDefault()
+            template.metronomeEnabled = true
+            template.recordingStartMode = .firstNote
+            try manager.save(template)
+            store.startRecording(hostTime: 100)
+            store.stopRecording(hostTime: 200)
+            await drainMainQueue()
+            #expect(grids.count == 2)
+            #expect(grids[0]?.origin == 100)
+            #expect(grids[1] == nil)
+            store.startRecording(hostTime: 300)
+            await drainMainQueue()
+            store.prepareForTermination()
+            #expect(grids.count == 4)
+            #expect(grids[2]?.origin == 300)
+            #expect(grids[3] == nil)
+        }
+    }
+
+    @Test @MainActor func metronomeVolumePersistsMuteInIsolatedDefaults() throws {
+        let name = "net.ceinfactory.app.impromptu.metronome-tests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = SettingsStore(defaults: defaults)
+        #expect(settings.metronomeVolume == 0.7)
+        settings.setMetronomeVolume(0.35)
+        #expect(SettingsStore(defaults: defaults).metronomeVolume == 0.35)
+        settings.setMetronomeVolume(-1)
+        #expect(SettingsStore(defaults: defaults).metronomeVolume == 0)
+        settings.setMetronomeVolume(2)
+        #expect(SettingsStore(defaults: defaults).metronomeVolume == 1)
+    }
+
     @Test @MainActor func firstNoteWritesLastPedalValueBeforeTheNoteAtSharedTickZero() async throws {
         let firstNoteDate = Date(timeIntervalSince1970: 1_700_000_003)
         try await withStore(mode: .auto, now: { firstNoteDate }) { store, manager, _, _ in
             var template = manager.getDefault()
             template.recordingStartMode = .firstNote
-            template.metronomeEnabled = true
+            template.metronomeEnabled = false
             try manager.save(template)
             store.startRecording(hostTime: 100, startedAt: firstNoteDate.addingTimeInterval(-3))
             await drainMainQueue()
@@ -1083,6 +1244,7 @@ struct RecordingCaptureTests {
         mode: SettingsStore.SaveMode,
         now: @escaping @Sendable () -> Date = { Date() },
         applyLivePreset: @escaping (PresetRef) -> Void = { _ in },
+        setMetronomeGrid: @escaping (MetronomeGrid?) -> Void = { _ in },
         _ body: (RecordingStore, TemplateManager, URL, SettingsStore) async throws -> Void
     ) async throws {
         let name = "net.ceinfactory.app.impromptu.recording-tests.\(UUID())"
@@ -1097,7 +1259,8 @@ struct RecordingCaptureTests {
         let settings = SettingsStore(defaults: defaults)
         settings.playRecordingSound = false
         let store = RecordingStore(templateManager: manager, settings: settings, saveDirectory: directory,
-                                   saveMode: mode, now: now, applyLivePreset: applyLivePreset)
+                                   saveMode: mode, now: now, applyLivePreset: applyLivePreset,
+                                   setMetronomeGrid: setMetronomeGrid)
         try await body(store, manager, directory, settings)
     }
 }

@@ -45,6 +45,8 @@
 		A1000001000000000000EA0A /* RecordingMIDIInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA1C /* RecordingMIDIInput.swift */; };
 		A1000001000000000000EA0B /* RecordingCaptureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA1D /* RecordingCaptureTests.swift */; };
 		A1000001000000000000EA0C /* CurrentSessionCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA1E /* CurrentSessionCard.swift */; };
+		A1000001000000000000EA0D /* MetronomeGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA1F /* MetronomeGrid.swift */; };
+		A1000001000000000000EA0E /* Metronome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA22 /* Metronome.swift */; };
 		AABBCCDD00110011AABBCCEE /* vexflow.js in Resources */ = {isa = PBXBuildFile; fileRef = AABBCCDD00110011AABBCCDD /* vexflow.js */; };
 /* End PBXBuildFile section */
 
@@ -102,6 +104,8 @@
 		A1000001000000000000EA1C /* RecordingMIDIInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingMIDIInput.swift; sourceTree = "<group>"; };
 		A1000001000000000000EA1D /* RecordingCaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingCaptureTests.swift; sourceTree = "<group>"; };
 		A1000001000000000000EA1E /* CurrentSessionCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CurrentSessionCard.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA1F /* MetronomeGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetronomeGrid.swift; sourceTree = "<group>"; };
+		A1000001000000000000EA22 /* Metronome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Metronome.swift; sourceTree = "<group>"; };
 		AABBCCDD00110011AABBCCDD /* vexflow.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = vexflow.js; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -142,6 +146,8 @@
 				A1000001000000000000E5F2 /* AppMenu.swift */,
 				A1000001000000000000E5F3 /* StudioView.swift */,
 				A1000001000000000000EA1E /* CurrentSessionCard.swift */,
+				A1000001000000000000EA1F /* MetronomeGrid.swift */,
+				A1000001000000000000EA22 /* Metronome.swift */,
 				A1000001000000000000E5F5 /* MIDIManager.swift */,
 				A1000001000000000000E5F6 /* MIDIEvent.swift */,
 				A1000001000000000000E5F7 /* AudioEngine.swift */,
@@ -293,6 +299,8 @@
 				A1000001000000000000E6F2 /* AppMenu.swift in Sources */,
 				A1000001000000000000E6F3 /* StudioView.swift in Sources */,
 				A1000001000000000000EA0C /* CurrentSessionCard.swift in Sources */,
+				A1000001000000000000EA0D /* MetronomeGrid.swift in Sources */,
+				A1000001000000000000EA0E /* Metronome.swift in Sources */,
 				A1000001000000000000E6F4 /* MIDIManager.swift in Sources */,
 				A1000001000000000000E6F5 /* MIDIEvent.swift in Sources */,
 				A1000001000000000000E6F6 /* AudioEngine.swift in Sources */,

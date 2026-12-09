@@ -130,6 +130,8 @@
 "settings.audio.section.output"  = "출력";
 "settings.audio.output_device"   = "출력 장치";
 "settings.audio.system_default"  = "시스템 기본값";
+"settings.audio.metronome_volume" = "메트로놈 볼륨";
+"settings.audio.metronome_help" = "슬라이더를 움직이는 동안 클릭 소리가 들립니다. 모든 템플릿에 공통으로 적용됩니다.";
 
 // MARK: - 설정 › 저장
 
