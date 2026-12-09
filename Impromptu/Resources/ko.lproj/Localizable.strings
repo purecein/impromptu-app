@@ -234,6 +234,8 @@
 "studio.session.title" = "현재 세션";
 "studio.session.template" = "템플릿";
 "studio.session.change" = "변경 ▾";
+"studio.session.preset_missing %@" = "⚠ 폰트 없음 — DLS로 재생 (%@)";
+"studio.session.preset_load_failed %@" = "⚠ 폰트를 불러오지 못함 — DLS로 재생 (%@)";
 "studio.session.metronome.on" = "메트로놈 ON";
 "studio.session.metronome.off" = "메트로놈 OFF";
 "studio.selector.title" = "템플릿 선택";

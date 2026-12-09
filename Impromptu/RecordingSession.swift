@@ -12,6 +12,7 @@ final class RecordingSession {
     private(set) var effectiveTempo: Int
     private(set) var state: State = .idle
     private(set) var startedAt: Date?
+    private(set) var resolvedPreset: ResolvedSoundFontPreset?
 
     init(template: Template) {
         self.template = template
@@ -22,6 +23,7 @@ final class RecordingSession {
         self.template = template
         self.effectiveTempo = effectiveTempo
         startedAt = nil
+        resolvedPreset = nil
         state = .waitingForFirstNote
     }
 
@@ -29,7 +31,8 @@ final class RecordingSession {
         effectiveTempo = bpm
     }
 
-    func start(template: Template, effectiveTempo: Int, at date: Date) {
+    func start(template: Template, effectiveTempo: Int, resolvedPreset: ResolvedSoundFontPreset?, at date: Date) {
+        self.resolvedPreset = resolvedPreset
         self.template = template
         self.effectiveTempo = effectiveTempo
         startedAt = date
@@ -40,6 +43,7 @@ final class RecordingSession {
         self.template = template
         effectiveTempo = template.tempo.bpm
         startedAt = nil
+        resolvedPreset = nil
         state = .idle
     }
 }

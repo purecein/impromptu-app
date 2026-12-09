@@ -234,6 +234,8 @@
 "studio.session.title" = "Current Session";
 "studio.session.template" = "Template";
 "studio.session.change" = "Change ▾";
+"studio.session.preset_missing %@" = "⚠ SoundFont missing — Playing with DLS (%@)";
+"studio.session.preset_load_failed %@" = "⚠ Failed to load SoundFont — Playing with DLS (%@)";
 "studio.session.metronome.on" = "Metronome ON";
 "studio.session.metronome.off" = "Metronome OFF";
 "studio.selector.title" = "Select Template";

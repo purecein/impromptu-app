@@ -12,6 +12,8 @@ final class RecordingStore: ObservableObject {
     @Published var showBPMSheet = false
     @Published private(set) var currentTemplate: Template
 
+    @Published private(set) var livePreset: SoundFontPresetLoad?
+
     private(set) var pendingSaveItemID: UUID?
     var onStudioPresentationRequested: (() -> Void)?
     var currentTemplateID: UUID { currentTemplate.id }
@@ -23,11 +25,14 @@ final class RecordingStore: ObservableObject {
     private let saveModeOverride: SettingsStore.SaveMode?
     private var unsavedBPM: [UUID: Int] = [:]
     private let input: RecordingMIDIInput
-    private let applyLivePreset: (PresetRef) -> Void
+    private let resolvePreset: (PresetRef) -> ResolvedSoundFontPreset
+    private let applyLivePreset: (ResolvedSoundFontPreset) -> SoundFontPresetLoad
+    private var lastResolvedPreset: ResolvedSoundFontPreset?
     private let setMetronomeGrid: (MetronomeGrid?) -> Void
     private var templateSubscription: AnyCancellable?
     private var routingSubscription: AnyCancellable?
     private var isShuttingDown = false
+    private var needsPresetRefresh = false
     var isRecording: Bool { session.state == .recording }
 
     /// 재시도할 때도 해당 녹음의 세션 BPM을 사용한다.
@@ -45,23 +50,30 @@ final class RecordingStore: ObservableObject {
         saveDirectory: URL? = nil,
         saveMode: SettingsStore.SaveMode? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
-        applyLivePreset: @escaping (PresetRef) -> Void = { _ in },
+        resolvePreset: @escaping (PresetRef) -> ResolvedSoundFontPreset = {
+            SoundFontPresetResolver.resolve($0, fonts: [])
+        },
+        applyLivePreset: @escaping (ResolvedSoundFontPreset) -> SoundFontPresetLoad = { .loaded($0) },
         setMetronomeGrid: @escaping (MetronomeGrid?) -> Void = { _ in }
     ) {
         let initial = templateManager.getDefault()
-        input = RecordingMIDIInput(template: initial, now: now)
+        let selected = initial.tracks.first.map { resolvePreset($0.preset) }
+        let initialPreset = selected.map(applyLivePreset)
+        input = RecordingMIDIInput(template: initial, resolvedPreset: initialPreset?.applied, now: now)
+        livePreset = initialPreset
         currentTemplate = initial
         session = RecordingSession(template: initial)
         self.templateManager = templateManager
         self.settings = settings
         directoryOverride = saveDirectory
         saveModeOverride = saveMode
+        self.resolvePreset = resolvePreset
         self.applyLivePreset = applyLivePreset
+        lastResolvedPreset = selected
         self.setMetronomeGrid = setMetronomeGrid
         templateSubscription = templateManager.didChange.sink { [weak self] in
             self?.refreshCurrentTemplate()
         }
-        applyPreset(from: initial)
         if let settings {
             routingSubscription = settings.$disabledSources.combineLatest(settings.$learningTarget, settings.$deviceTriggers)
                 .sink { [weak self] disabledSources, learningTarget, triggers in
@@ -74,31 +86,48 @@ final class RecordingStore: ObservableObject {
     @discardableResult
     func selectTemplate(id: UUID) -> Bool {
         guard !isRecording,
-              let template = templateManager.templates.first(where: { $0.id == id }),
-              input.updateTemplate(template, onlyWhenNotRecording: true, publish: enqueue) else { return false }
-        publishCurrentTemplate(template)
-        return true
+              let template = templateManager.templates.first(where: { $0.id == id }) else { return false }
+        return updateCurrentTemplate(template, onlyWhenNotRecording: true)
     }
 
     private func refreshCurrentTemplate() {
         let template = templateManager.templates.first(where: { $0.id == currentTemplateID })
             ?? templateManager.getDefault()
-        guard template != currentTemplate, input.updateTemplate(template, publish: enqueue) else { return }
-        publishCurrentTemplate(template)
+        if template != currentTemplate { _ = updateCurrentTemplate(template) }
     }
 
-    private func publishCurrentTemplate(_ template: Template) {
-        guard template != currentTemplate else { return }
-        let previous = currentTemplate
-        currentTemplate = template
-        // Default-star changes leave the preset and the selected template's content intact.
-        var previousContent = previous
-        previousContent.isDefault = template.isDefault
-        if previousContent != template { applyPreset(from: template) }
+    private func updateCurrentTemplate(_ template: Template, onlyWhenNotRecording: Bool = false) -> Bool {
+        guard !isShuttingDown else { return false }
+        let selected = template.tracks.first.map { resolvePreset($0.preset) }
+        let presetToLoad = selected == lastResolvedPreset ? nil : selected
+        switch input.updateTemplate(template, loading: presetToLoad, onlyWhenNotRecording: onlyWhenNotRecording,
+                                    publish: enqueue) {
+        case .rejected: return false
+        case .updated: break
+        case .deferred: needsPresetRefresh = true
+        case .load(let update): loadLivePreset(update)
+        }
+        if currentTemplate != template { currentTemplate = template }
+        return true
     }
 
-    private func applyPreset(from template: Template) {
-        if let preset = template.tracks.first?.preset { applyLivePreset(preset) }
+    func refreshLivePreset() {
+        guard !isShuttingDown, let requested = currentTemplate.tracks.first?.preset else { return }
+        let selected = resolvePreset(requested)
+        // MIDI transport can arm a session before the main queue has applied its UI result.
+        guard let update = input.updateIdlePreset(selected) else {
+            needsPresetRefresh = true
+            return
+        }
+        loadLivePreset(update)
+    }
+
+    private func loadLivePreset(_ update: RecordingMIDIInput.PresetUpdate) {
+        needsPresetRefresh = false
+        let load = applyLivePreset(update.selected)
+        input.finishPresetUpdate(update, with: load)
+        lastResolvedPreset = update.selected
+        if livePreset != load { livePreset = load }
     }
 
     // MARK: - Disk scan
@@ -166,7 +195,8 @@ final class RecordingStore: ObservableObject {
             activeRecordingID = id
             setMetronomeGrid(metronome)
         case .started(let start):
-            session.start(template: start.template, effectiveTempo: start.effectiveTempo, at: start.date)
+            session.start(template: start.template, effectiveTempo: start.effectiveTempo,
+                          resolvedPreset: input.resolvedPreset(for: start), at: start.date)
             activeRecordingID = start.id
             setMetronomeGrid(start.metronome)
             playRecordingSound(start: true)
@@ -180,6 +210,7 @@ final class RecordingStore: ObservableObject {
             session.reset(to: template)
             activeRecordingID = nil
             setMetronomeGrid(nil)
+            if needsPresetRefresh { refreshLivePreset() }
         case .stopped(let id, let template):
             guard let stop = input.takeStoppedRecording(id: id) else { return }
             if activeRecordingID == id {
@@ -189,18 +220,30 @@ final class RecordingStore: ObservableObject {
                 playRecordingSound(start: false)
             }
             storeFinishedRecording(stop, automatically: savesAutomatically)
+            if needsPresetRefresh { refreshLivePreset() }
         case .learned(let trigger, let target):
             settings?.learnTrigger(trigger, for: target)
         }
     }
 
     private func storeFinishedRecording(_ stop: RecordingMIDIInput.Stop, automatically: Bool) {
-        let tracks = stop.capture.finishedTracks(stopHostTime: stop.hostTime)
-        guard !tracks.isEmpty, let preset = stop.start.template.tracks.first?.preset else { return }
-        // An edit during a take must leave its preset metadata aligned with the captured program.
-        let instrumentName = InstrumentList.all.first(where: { $0.id == preset.program })?.name ?? ""
-        let fileInfo = MIDIFileInfo(instrumentName: instrumentName,
-                                    soundFontName: preset.fontId == "builtin:dls" ? "DLS:System" : "")
+        var tracks = stop.capture.finishedTracks(stopHostTime: stop.hostTime)
+        guard !tracks.isEmpty else { return }
+        if let actualProgram = stop.start.resolvedPreset?.preset.program ?? stop.start.template.tracks.first?.preset.program {
+            // The capture seeds its initial PC before a concurrent preset load can report a fallback.
+            let program = UInt8(clamping: min(actualProgram, 127))
+            tracks = tracks.mapValues { events in
+                guard let first = events.first, case .programChange(let channel, let original) = first.event,
+                      program != original else { return events }
+                var corrected = events
+                corrected[0] = TimedMIDIEvent(event: .programChange(channel: channel, program: program),
+                                             hostTime: first.hostTime)
+                return corrected
+            }
+        }
+        let fileInfo = stop.start.resolvedPreset.map {
+            MIDIFileInfo(instrumentName: $0.preset.name, soundFontName: SoundFontMIDIMetadata.encode($0.reference))
+        } ?? .empty
 
         let item = RecordingItem(
             date: stop.date,
@@ -280,10 +323,10 @@ final class RecordingStore: ObservableObject {
 
         for url in urls {
             guard let result = try? MIDIFileReader.parse(url: url) else { continue }
-            // 메타 이벤트(악기명 / 사운드폰트 태그)를 원본에서 읽어 그대로 보존
+            // 원본의 트랙명, 악기명과 사운드폰트 태그를 보존한다.
             let newData = MIDIFileWriter.buildSMFFromTicks(
                 tickEvents: result.tickEvents, ppqn: result.ppqn, bpm: newBPM,
-                instrumentName: result.instrumentName, soundFontTag: result.soundFontTag)
+                trackName: result.trackName, instrumentName: result.instrumentName, soundFontTag: result.soundFontTag)
             try? newData.write(to: url)
         }
         let duration = items[idx].duration ?? 0

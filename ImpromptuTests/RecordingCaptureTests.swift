@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import Impromptu
 
@@ -17,7 +18,7 @@ struct RecordingCaptureTests {
         #expect(SessionSummary.tempoLine(for: template, effectiveTempo: 120) == "\(bpm) · 3/4 · \(on)")
         #expect(SessionSummary.tempoLine(for: template, effectiveTempo: 128) == "\(adjusted) · 3/4 · \(on)")
         #expect(adjusted.contains("●"))
-        #expect(SessionSummary.presetLine(for: template) == "\(dls) · Acoustic Grand Piano")
+        #expect(SessionSummary.presetLine(for: SoundFontPresetResolver.dls(for: template.tracks[0].preset)) == "\(dls) · Acoustic Grand Piano")
         template.metronomeEnabled = false
         #expect(SessionSummary.tempoLine(for: template, effectiveTempo: 120) == "\(bpm) · 3/4 · \(off)")
         template.tempo.isFreeTempo = true
@@ -563,6 +564,51 @@ struct RecordingCaptureTests {
         }
     }
 
+    @Test func immediateTemplateSwitchTimestampsAfterAcquiringInputLock() throws {
+        var template = Template.makeDefault()
+        template.recordingStartMode = .firstNote
+        template.metronomeEnabled = true
+        let preset = SoundFontPresetResolver.dls(for: template.tracks[0].preset)
+        let input = RecordingMIDIInput(template: template, resolvedPreset: preset, now: { Date() })
+        input.control(.start(Date()), hostTime: 100) { _ in }
+
+        let inCallback = DispatchSemaphore(value: 0)
+        let switchReady = DispatchSemaphore(value: 0)
+        let callbackTime = OSAllocatedUnfairLock(initialState: UInt64(0))
+        DispatchQueue.global().async {
+            input.receive(.controlChange(channel: 0, controller: 64, value: 127), hostTime: 101,
+                          source: "Test", play: { _ in
+                inCallback.signal()
+                guard switchReady.wait(timeout: .now() + .seconds(2)) == .success else { return }
+                // Hold the input lock briefly as the template switch attempts to acquire it.
+                let delay = DispatchSemaphore(value: 0)
+                _ = delay.wait(timeout: .now() + .milliseconds(100))
+                callbackTime.withLock { $0 = mach_absolute_time() }
+            }, publish: { _ in })
+        }
+        try #require(inCallback.wait(timeout: .now() + .seconds(2)) == .success)
+
+        template.recordingStartMode = .immediate
+        template.tracks[0].preset.program = 9
+        let selected = SoundFontPresetResolver.dls(for: template.tracks[0].preset)
+        var started: RecordingMIDIInput.Start?
+        switchReady.signal()
+        let change = input.updateTemplate(template, loading: selected, onlyWhenNotRecording: true) { result in
+            if case .started(let start) = result { started = start }
+        }
+        let start = try #require(started)
+        let insideCallback = callbackTime.withLock { $0 }
+        #expect(insideCallback > 0)
+        #expect(start.hostTime >= insideCallback)
+        #expect(start.metronome?.origin == start.hostTime)
+        #expect(start.resolvedPreset == selected)
+        guard case .load(let update) = change else {
+            Issue.record("Expected the preset to be installed before loading")
+            return
+        }
+        input.finishPresetUpdate(update, with: .loaded(selected))
+    }
+
     @Test @MainActor func waitingCancellationDiscardsCCAndCannotCancelTheNextSession() async throws {
         try await withStore(mode: .dialog) { store, manager, directory, _ in
             var template = manager.getDefault()
@@ -672,7 +718,10 @@ struct RecordingCaptureTests {
                 let result = try MIDIFileReader.parse(url: url)
                 #expect(result.bpm == 96)
                 #expect(result.instrumentName == InstrumentList.all.first(where: { $0.id == 35 })?.name)
-                #expect(result.soundFontTag == "DLS:System")
+                #expect(result.trackName == result.instrumentName)
+                let restored = try #require(SoundFontMIDIMetadata.decode(result.soundFontTag))
+                #expect(restored.fontId == "builtin:dls")
+                #expect(restored.program == 35)
                 let first = try #require(result.tickEvents.first)
                 guard case .programChange(channel: 0, program: 35) = first.event else {
                     Issue.record("Expected the captured template program")
@@ -1473,7 +1522,10 @@ struct RecordingCaptureTests {
         let settings = SettingsStore(defaults: defaults)
         settings.playRecordingSound = false
         let store = RecordingStore(templateManager: manager, settings: settings, saveDirectory: directory,
-                                   saveMode: mode, now: now, applyLivePreset: applyLivePreset,
+                                   saveMode: mode, now: now, applyLivePreset: {
+                                       applyLivePreset($0.requested)
+                                       return .loaded($0)
+                                   },
                                    setMetronomeGrid: setMetronomeGrid)
         try await body(store, manager, directory, settings)
     }

@@ -76,16 +76,11 @@ struct MIDIFileWriter {
                   UInt8((tempo >> 8) & 0xFF),
                   UInt8(tempo & 0xFF)]
 
-        // 0x04 Instrument Name — GM 악기명 (DAW 채널 레이블로 활용)
-        // DAW 호환성: 메타 이벤트는 Logic Pro, Ableton 등에서 무시되므로 재생에 영향 없음
-        if !instrumentName.isEmpty {
+        if !instrumentName.isEmpty || SoundFontMIDIMetadata.decode(soundFontTag) != nil {
+            track += metaEvent(type: 0x03, text: instrumentName)
             track += metaEvent(type: 0x04, text: instrumentName)
         }
-        // 0x01 Text — 사운드폰트 태그 ("SF2:XXX" 또는 "DLS:System", 앱 재생 복원용)
-        // DAW 호환성: 텍스트 메타 이벤트는 DAW에서 무시되며 재생에 영향 없음
-        if !soundFontTag.isEmpty {
-            track += metaEvent(type: 0x01, text: soundFontTag)
-        }
+        if !soundFontTag.isEmpty { track += metaEvent(type: 0x01, text: soundFontTag) }
 
         var previousTick: UInt32 = 0
         for te in sorted {
@@ -117,11 +112,12 @@ struct MIDIFileWriter {
     // MARK: - SMF Builder (tick 기반 — BPM 편집용)
 
     /// 파싱된 TickedMIDIEvent 배열로 SMF를 재구성. BPM 교체 시 사용.
-    /// instrumentName / soundFontTag 는 원본 파일에서 파싱한 값을 그대로 전달해 보존한다.
+    /// 원본의 트랙명, 악기명과 사운드폰트 태그를 그대로 보존한다.
     static func buildSMFFromTicks(
         tickEvents: [TickedMIDIEvent],
         ppqn: UInt16,
         bpm: Int,
+        trackName: String = "",
         instrumentName: String = "",
         soundFontTag: String = ""
     ) -> Data {
@@ -134,9 +130,9 @@ struct MIDIFileWriter {
                   UInt8((tempo >> 8)  & 0xFF),
                   UInt8(tempo         & 0xFF)]
 
-        // 악기 / 사운드폰트 메타 이벤트 보존
-        // DAW 호환성: 메타 이벤트는 Logic Pro, Ableton 등에서 무시되며 재생에 영향 없음
-        if !instrumentName.isEmpty { track += metaEvent(type: 0x04, text: instrumentName) }
+        let hasPresetMetadata = SoundFontMIDIMetadata.decode(soundFontTag) != nil
+        if !trackName.isEmpty || hasPresetMetadata { track += metaEvent(type: 0x03, text: trackName) }
+        if !instrumentName.isEmpty || hasPresetMetadata { track += metaEvent(type: 0x04, text: instrumentName) }
         if !soundFontTag.isEmpty   { track += metaEvent(type: 0x01, text: soundFontTag) }
 
         let sorted = tickEvents.sorted { $0.absoluteTick < $1.absoluteTick }

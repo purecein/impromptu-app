@@ -47,9 +47,14 @@ enum SessionSummary {
         return template.tempo.isFreeTempo ? "—" : "\(meter.numerator)/\(meter.denominator)"
     }
 
-    static func presetLine(for template: Template) -> String {
-        guard let preset = template.tracks.first?.preset else { return "" }
-        return String(localized: "templates.soundfont.dls") + " · " + preset.name
+    static func presetLine(for resolved: ResolvedSoundFontPreset?) -> String {
+        guard let resolved else { return "" }
+        let requested = "\(resolved.requested.fontId) · \(resolved.requested.name)"
+        switch resolved.status {
+        case .normal: return "\(resolved.fontName) · \(resolved.preset.name)"
+        case .missingFile: return String(localized: "studio.session.preset_missing \(requested)")
+        case .loadFailed: return String(localized: "studio.session.preset_load_failed \(requested)")
+        }
     }
 
     static func elapsed(from start: Date, to now: Date) -> String {
@@ -124,7 +129,7 @@ struct CurrentSessionCard: View {
                 }
                 Text(SessionSummary.tempoLine(for: template, effectiveTempo: store.session.effectiveTempo))
                     .monospacedDigit()
-                Text(SessionSummary.presetLine(for: template))
+                Text(SessionSummary.presetLine(for: store.livePreset))
                     .foregroundStyle(.secondary)
             }
             .padding(12)

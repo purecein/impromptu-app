@@ -8,7 +8,9 @@ final class MIDIPlayer: ObservableObject {
     @Published private(set) var playingItemID: UUID?
 
     var audioEngine: AudioEngine?
+    var soundFontManager: SoundFontManager?
 
+    private let eventLock = NSLock()
     private var playTask: Task<Void, Never>?
 
     // MARK: - Playback
@@ -21,25 +23,31 @@ final class MIDIPlayer: ObservableObject {
         stop()
         playingItemID = itemID
         let engine = audioEngine
+        let soundFonts = soundFontManager
 
-        playTask = Task { [weak self] in
+        playTask = Task { [weak self, eventLock] in
             let playerRef = self
 
             guard let result = try? MIDIFileReader.parse(url: url) else {
-                await MainActor.run { playerRef?.playingItemID = nil }
+                await MainActor.run {
+                    if !Task.isCancelled { playerRef?.playingItemID = nil }
+                }
                 return
             }
 
-            // 재생 전용 샘플러에 저장 당시 사운드폰트/악기 로드 (메인 스레드 필요)
-            // @Published 상태는 변경하지 않으므로 스튜디오 UI에 영향 없음
-            await MainActor.run {
-                engine?.preparePlayback(soundFontTag:   result.soundFontTag,
-                                        instrumentName: result.instrumentName)
+            await soundFonts?.waitForScan()
+            let requested = SoundFontMIDIMetadata.playbackReference(
+                soundFontTag: result.soundFontTag, instrumentName: result.instrumentName
+            )
+            let applied = await MainActor.run { () -> ResolvedSoundFontPreset? in
+                guard !Task.isCancelled else { return nil }
+                let selection = soundFonts?.resolve(requested)
+                    ?? SoundFontPresetResolver.resolve(requested, fonts: [])
+                return engine?.preparePlayback(selection)
             }
 
-            // MIDI 이벤트 순차 재생 (재생 전용 샘플러로 전달)
             let startNs = DispatchTime.now().uptimeNanoseconds
-            for event in result.scheduledEvents {
+            for (index, event) in result.scheduledEvents.enumerated() {
                 guard !Task.isCancelled else { break }
 
                 let targetNs = startNs &+ event.timeNanoseconds
@@ -49,13 +57,20 @@ final class MIDIPlayer: ObservableObject {
                 }
                 guard !Task.isCancelled else { break }
 
-                engine?.handlePlayback(event.event)
+                // The leading PC is the DAW hint. The loaded SF2 already has the resolved bank/program.
+                if let applied, applied.path != nil, index == 0, event.timeNanoseconds == 0,
+                   case .programChange(_, let program) = event.event, Int(program) == requested.program {
+                    continue
+                }
+                eventLock.withLock {
+                    if !Task.isCancelled { engine?.handlePlayback(event.event) }
+                }
             }
 
             // 재생 완료 / 중단 후: 모든 음 정지
             await MainActor.run {
-                engine?.stopPlayback()
                 if !Task.isCancelled {
+                    engine?.stopPlayback()
                     playerRef?.playingItemID = nil
                 }
             }
@@ -67,7 +82,7 @@ final class MIDIPlayer: ObservableObject {
         playTask?.cancel()
         playTask = nil
         playingItemID = nil
-        audioEngine?.stopPlayback()
+        eventLock.withLock { audioEngine?.stopPlayback() }
     }
 
     func isPlaying(_ itemID: UUID) -> Bool {

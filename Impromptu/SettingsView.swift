@@ -274,6 +274,7 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("settings.sidebar.soundfont")
+        .onAppear { audioEngine.onSoundFontSettingsAppeared?() }
     }
 
     // MARK: - 정보 섹션

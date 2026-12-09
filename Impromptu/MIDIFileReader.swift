@@ -12,9 +12,11 @@ struct MIDIParseResult {
     let durationSeconds: TimeInterval
     let tickEvents: [TickedMIDIEvent]
     let scheduledEvents: [ScheduledMIDIEvent]   // 재생 스케줄링용 나노초 오프셋
-    /// Meta 0x04 — 저장 당시 GM 악기명 (예: "Acoustic Grand Piano"). 없으면 빈 문자열.
+    /// Meta 0x03 — 트랙 이름. 없으면 빈 문자열.
+    let trackName: String
+    /// Meta 0x04 — 저장 당시 프리셋 이름. 없으면 빈 문자열.
     let instrumentName: String
-    /// Meta 0x01 — 저장 당시 사운드폰트 태그 (예: "SF2:GeneralUser GS"). 없으면 빈 문자열.
+    /// Meta 0x01 — 현재 또는 v1 사운드폰트 태그. 없으면 빈 문자열.
     let soundFontTag: String
 }
 
@@ -65,6 +67,7 @@ enum MIDIFileReader {
         var tempoMicros: UInt32 = 500_000   // 120 BPM
         var absoluteTick: UInt32 = 0
         var runningStatus: UInt8 = 0
+        var trackName = ""
         var instrumentName = ""
         var soundFontTag   = ""
 
@@ -104,11 +107,13 @@ enum MIDIFileReader {
                     tempoMicros = (UInt32(data[pos]) << 16)
                                 | (UInt32(data[pos+1]) << 8)
                                 |  UInt32(data[pos+2])
+                case 0x03 where metaEnd <= trackEnd:
+                    trackName = String(bytes: data[pos..<metaEnd], encoding: .utf8) ?? ""
                 case 0x04 where metaEnd <= trackEnd:
                     // Instrument Name
                     instrumentName = String(bytes: data[pos..<metaEnd], encoding: .utf8) ?? ""
                 case 0x01 where metaEnd <= trackEnd:
-                    // Text Event — 사운드폰트 태그 ("SF2:XXX" 또는 "DLS:System" 형식일 때만 저장)
+                    // Preserve recognized tag families verbatim for BPM edits.
                     let text = String(bytes: data[pos..<metaEnd], encoding: .utf8) ?? ""
                     if text.hasPrefix("SF2:") || text == "DLS:System" { soundFontTag = text }
                 default:
@@ -200,6 +205,7 @@ enum MIDIFileReader {
             durationSeconds: durationSeconds,
             tickEvents: tickEvents,
             scheduledEvents: scheduledEvents,
+            trackName: trackName,
             instrumentName: instrumentName,
             soundFontTag:   soundFontTag
         )

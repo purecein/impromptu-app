@@ -10,6 +10,7 @@ final class AppServices: ObservableObject {
     let midiPlayer   = MIDIPlayer()
     let sfDownloader = SoundFontDownloadManager()
     let templateManager: TemplateManager
+    let soundFontManager: SoundFontManager
 
     let recordingStore: RecordingStore
 
@@ -17,16 +18,29 @@ final class AppServices: ObservableObject {
 
     init() {
         // SwiftUI creates AppServices on the main actor at app launch.
-        let (templates, store) = MainActor.assumeIsolated { [settings, audioEngine] in
+        let (templates, soundFonts, store) = MainActor.assumeIsolated { [settings, audioEngine] in
             let templates = TemplateManager()
+            let soundFonts = SoundFontManager()
             let store = RecordingStore(templateManager: templates, settings: settings,
+                                       resolvePreset: soundFonts.resolve,
                                        applyLivePreset: audioEngine.applyLivePreset,
                                        setMetronomeGrid: audioEngine.metronome.setGrid)
-            return (templates, store)
+            // The output restart keeps the attached sampler. Let an armed or active take keep its preset.
+            audioEngine.onOutputDeviceRestart = { [weak store] in store?.refreshLivePreset() }
+            audioEngine.onSoundFontSettingsAppeared = { [weak soundFonts] in soundFonts?.rescan() }
+            soundFonts.onScanCompleted = { [weak store] in
+                guard let store, let requested = store.currentTemplate.tracks.first?.preset,
+                      requested.fontId != StudioSoundFont.dlsID else { return }
+                store.refreshLivePreset()
+            }
+            soundFonts.rescan()
+            return (templates, soundFonts, store)
         }
         templateManager = templates
+        soundFontManager = soundFonts
         recordingStore = store
         midiPlayer.audioEngine = audioEngine
+        midiPlayer.soundFontManager = soundFonts
         settings.$metronomeVolume
             .sink { [metronome = audioEngine.metronome] in metronome.setVolume($0) }
             .store(in: &cancellables)
@@ -36,7 +50,7 @@ final class AppServices: ObservableObject {
             self?.audioEngine.refreshSoundFonts()
         }
 
-        // 삭제 완료 → 파일 재생에 사용하는 사운드폰트 목록 재검색
+        // 삭제 완료 → v1 목록 재검색 (Phase 10 제거 대상)
         sfDownloader.onDeleted = { [weak self] _ in
             self?.audioEngine.refreshSoundFonts()
         }

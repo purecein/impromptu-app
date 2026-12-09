@@ -7,12 +7,14 @@ final class RecordingMIDIInput: @unchecked Sendable {
         let hostTime: UInt64
         let date: Date
         let template: Template
+        var resolvedPreset: ResolvedSoundFontPreset?
         let effectiveTempo: Int
         let metronome: MetronomeGrid?
+        fileprivate let presetUpdateID: UUID?
     }
 
     struct Stop {
-        let start: Start
+        var start: Start
         let hostTime: UInt64
         let date: Date
         let capture: RecordingCapture
@@ -32,8 +34,19 @@ final class RecordingMIDIInput: @unchecked Sendable {
         case start(Date), stop(sessionID: UUID?)
     }
 
+    struct PresetUpdate {
+        let selected: ResolvedSoundFontPreset
+        fileprivate let id: UUID
+        fileprivate let previous: ResolvedSoundFontPreset?
+    }
+
+    enum TemplateUpdate {
+        case rejected, updated, deferred, load(PresetUpdate)
+    }
+
     private struct Active {
-        let start: Start
+        var start: Start
+        let earliestStopHostTime: UInt64
         var capture: RecordingCapture
     }
 
@@ -76,6 +89,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
     private let lock = NSLock()
     private let now: @Sendable () -> Date
     private var template: Template
+    private var resolvedPreset: ResolvedSoundFontPreset?
     private var effectiveTempo: Int
     private var disabledSources: Set<String> = []
     private var triggers: [String: SettingsStore.DeviceTriggers] = [:]
@@ -86,50 +100,108 @@ final class RecordingMIDIInput: @unchecked Sendable {
     private var pendingStops: [Stop] = []
     private var lastStopHostTime: UInt64 = 0
     private var isShuttingDown = false
+    private var presetUpdateID: UUID?
 
-    init(template: Template, now: @escaping @Sendable () -> Date) {
+    init(template: Template, resolvedPreset: ResolvedSoundFontPreset?, now: @escaping @Sendable () -> Date) {
         self.template = template
+        self.resolvedPreset = resolvedPreset
         effectiveTempo = template.tempo.bpm
         self.now = now
     }
 
-    func updateTemplate(_ template: Template, onlyWhenNotRecording: Bool = false, publish: (Result) -> Void) -> Bool {
+    func updateTemplate(
+        _ template: Template, loading preset: ResolvedSoundFontPreset?,
+        onlyWhenNotRecording: Bool, publish: (Result) -> Void
+    ) -> TemplateUpdate {
         lock.withLock {
-            guard !isShuttingDown, !onlyWhenNotRecording || active == nil else { return false }
-            let changed = self.template != template
-            self.template = template
-            guard active == nil, changed || effectiveTempo != template.tempo.bpm else { return true }
-            let tempoChanged = effectiveTempo != template.tempo.bpm
-            effectiveTempo = template.tempo.bpm
-            if var waiting {
-                waiting.template = template
-                waiting.exclusions = snapshotExclusions()
-                switch template.recordingStartMode {
-                case .firstNote:
-                    let base = MetronomeGrid(template: template, origin: waiting.armedHostTime)
-                    if let base, let previous = waiting.metronome {
-                        if tempoChanged {
-                            waiting.appendRetimedGrid(previous.retimed(to: effectiveTempo, meter: template.timeSignature,
-                                                                      at: mach_absolute_time()))
-                        } else if !base.hasSameTiming(as: previous) {
-                            waiting.grids = [base]
-                        }
-                    } else {
-                        waiting.grids = base.map { [$0] } ?? []
-                    }
-                    self.waiting = waiting
-                    publish(.waiting(id: waiting.id, template: template, effectiveTempo: effectiveTempo,
-                                     metronome: waiting.metronome))
-                case .immediate:
-                    let time = mach_absolute_time()
-                    let grid = MetronomeGrid(template: template, origin: time, bpm: effectiveTempo)
-                    waiting.grids = grid.map { [$0] } ?? []
-                    beginRecording(from: waiting, at: time, publish: publish)
+            guard !isShuttingDown, !onlyWhenNotRecording || active == nil else { return .rejected }
+            var update: TemplateUpdate = .updated
+            if let preset {
+                if active == nil {
+                    update = .load(installPreset(preset))
+                } else {
+                    update = .deferred
                 }
-            } else {
-                publish(.templateChanged(template))
             }
-            return true
+            applyTemplate(template, at: mach_absolute_time(), publish: publish)
+            return update
+        }
+    }
+
+    func updateIdlePreset(_ preset: ResolvedSoundFontPreset) -> PresetUpdate? {
+        lock.withLock {
+            guard !isShuttingDown, active == nil, waiting == nil else { return nil }
+            return installPreset(preset)
+        }
+    }
+
+    // Called under lock by the main actor's synchronous preset change paths.
+    private func installPreset(_ preset: ResolvedSoundFontPreset) -> PresetUpdate {
+        let update = PresetUpdate(selected: preset, id: UUID(), previous: resolvedPreset)
+        resolvedPreset = preset
+        presetUpdateID = update.id
+        return update
+    }
+
+    func finishPresetUpdate(_ update: PresetUpdate, with load: SoundFontPresetLoad) {
+        lock.withLock {
+            guard presetUpdateID == update.id else { return }
+            presetUpdateID = nil
+            let applied = load.applied ?? update.previous
+            guard applied != resolvedPreset else { return }
+            resolvedPreset = applied
+            if active?.start.presetUpdateID == update.id { active?.start.resolvedPreset = applied }
+            // A take can stop while the main actor is loading. Only takes started under this update qualify.
+            for index in pendingStops.indices.reversed() {
+                guard pendingStops[index].start.presetUpdateID == update.id else { break }
+                pendingStops[index].start.resolvedPreset = applied
+            }
+        }
+    }
+
+    func resolvedPreset(for start: Start) -> ResolvedSoundFontPreset? {
+        lock.withLock {
+            // The main queue observes starts and stops in input order. Use the reconciled value for this session.
+            if let active, active.start.id == start.id { return active.start.resolvedPreset }
+            if let stopped = pendingStops.first, stopped.start.id == start.id { return stopped.start.resolvedPreset }
+            return start.resolvedPreset
+        }
+    }
+
+    // Called only under lock.
+    private func applyTemplate(_ template: Template, at time: UInt64, publish: (Result) -> Void) {
+        let changed = self.template != template
+        self.template = template
+        guard active == nil, changed || effectiveTempo != template.tempo.bpm else { return }
+        let tempoChanged = effectiveTempo != template.tempo.bpm
+        effectiveTempo = template.tempo.bpm
+        if var waiting {
+            waiting.template = template
+            waiting.exclusions = snapshotExclusions()
+            switch template.recordingStartMode {
+            case .firstNote:
+                let base = MetronomeGrid(template: template, origin: waiting.armedHostTime)
+                if let base, let previous = waiting.metronome {
+                    if tempoChanged {
+                        waiting.appendRetimedGrid(previous.retimed(to: effectiveTempo, meter: template.timeSignature,
+                                                                  at: time))
+                    } else if !base.hasSameTiming(as: previous) {
+                        waiting.grids = [base]
+                    }
+                } else {
+                    waiting.grids = base.map { [$0] } ?? []
+                }
+                self.waiting = waiting
+                publish(.waiting(id: waiting.id, template: template, effectiveTempo: effectiveTempo,
+                                 metronome: waiting.metronome))
+            case .immediate:
+                let grid = MetronomeGrid(template: template, origin: time, bpm: effectiveTempo)
+                waiting.grids = grid.map { [$0] } ?? []
+                beginRecording(from: waiting, at: time, earliestStopHostTime: waiting.armedHostTime,
+                               publish: publish)
+            }
+        } else {
+            publish(.templateChanged(template))
         }
     }
 
@@ -153,51 +225,58 @@ final class RecordingMIDIInput: @unchecked Sendable {
     ) {
         lock.withLock {
             guard !isShuttingDown else { return }
-            if let target = learningTarget, target.sourceName == source {
-                let (trigger, pressed) = Self.triggerInput(event)
-                if let trigger, submittedLearnID != target.id,
-                   (target.role == .bpmKnob ? trigger.kind == .cc : pressed) {
-                    submittedLearnID = target.id
-                    publish(.learned(trigger, target))
-                }
-                play(event)
+            let time = hostTime == 0 ? mach_absolute_time() : hostTime
+            deliver(event, at: time, source: source, play: play, publish: publish)
+        }
+    }
+
+    // Called only under lock.
+    private func deliver(
+        _ event: MIDIEvent, at time: UInt64, source: String, play: (MIDIEvent) -> Void, publish: (Result) -> Void
+    ) {
+        if let target = learningTarget, target.sourceName == source {
+            let (trigger, pressed) = Self.triggerInput(event)
+            if let trigger, submittedLearnID != target.id,
+               (target.role == .bpmKnob ? trigger.kind == .cc : pressed) {
+                submittedLearnID = target.id
+                publish(.learned(trigger, target))
+            }
+            play(event)
+            return
+        }
+        guard !disabledSources.contains(source) else { return }
+        play(event)
+
+        if let mapping = triggers[source] {
+            if case .controlChange(_, let controller, let value) = event, controller == mapping.bpmKnobCC {
+                adjustTempo(value, at: time, publish: publish)
                 return
             }
-            guard !disabledSources.contains(source) else { return }
-            play(event)
-
-            let time = hostTime == 0 ? mach_absolute_time() : hostTime
-            if let mapping = triggers[source] {
-                if case .controlChange(_, let controller, let value) = event, controller == mapping.bpmKnobCC {
-                    adjustTempo(value, at: time, publish: publish)
-                    return
-                }
-                let (trigger, pressed) = Self.triggerInput(event)
-                if let trigger, trigger == mapping.start {
-                    if pressed { start(at: time, date: now(), publish: publish) }
-                    return
-                }
-                if let trigger, trigger == mapping.stop {
-                    if pressed { stop(at: time, publish: publish) }
-                    return
-                }
+            let (trigger, pressed) = Self.triggerInput(event)
+            if let trigger, trigger == mapping.start {
+                if pressed { start(at: time, date: now(), publish: publish) }
+                return
             }
-            if let armedHostTime = waiting?.armedHostTime, time >= armedHostTime {
-                switch event {
-                case .controlChange(_, let controller, let value):
-                    waiting?.buffer(controller: controller, value: value, source: source)
-                case .noteOn(_, let note, let velocity):
-                    if velocity > 0, let waiting, waiting.exclusions[source]?.notes.contains(note) != true {
-                        beginRecording(from: waiting, at: time, publish: publish)
-                    }
-                default: break
+            if let trigger, trigger == mapping.stop {
+                if pressed { stop(at: time, publish: publish) }
+                return
+            }
+        }
+        if let armedHostTime = waiting?.armedHostTime, time >= armedHostTime {
+            switch event {
+            case .controlChange(_, let controller, let value):
+                waiting?.buffer(controller: controller, value: value, source: source)
+            case .noteOn(_, let note, let velocity):
+                if velocity > 0, let waiting, waiting.exclusions[source]?.notes.contains(note) != true {
+                    beginRecording(from: waiting, at: time, publish: publish)
                 }
+            default: break
             }
-            // The file origin can precede the actual first note. Keep rejecting late
-            // packets from before the transition, as in a first-note session without clicks.
-            if let start = active?.start.hostTime, time >= start {
-                active?.capture.append(event, hostTime: time, source: source)
-            }
+        }
+        // The file origin can precede the actual first note. Keep rejecting late
+        // packets from before the transition, as in a first-note session without clicks.
+        if let start = active?.start.hostTime, time >= start {
+            active?.capture.append(event, hostTime: time, source: source)
         }
     }
 
@@ -205,12 +284,16 @@ final class RecordingMIDIInput: @unchecked Sendable {
         lock.withLock {
             guard !isShuttingDown else { return }
             let time = hostTime ?? mach_absolute_time()
-            switch control {
-            case .start(let date): start(at: time, date: date, publish: publish)
-            case .stop(let sessionID):
-                guard sessionID == nil || (active?.start.id ?? waiting?.id) == sessionID else { return }
-                stop(at: time, publish: publish)
-            }
+            deliver(control, at: time, publish: publish)
+        }
+    }
+
+    private func deliver(_ control: Control, at time: UInt64, publish: (Result) -> Void) {
+        switch control {
+        case .start(let date): start(at: time, date: date, publish: publish)
+        case .stop(let sessionID):
+            guard sessionID == nil || (active?.start.id ?? waiting?.id) == sessionID else { return }
+            stop(at: time, publish: publish)
         }
     }
 
@@ -224,6 +307,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
     func finishForTermination() -> [Stop] {
         lock.withLock {
             isShuttingDown = true
+            presetUpdateID = nil
             waiting = nil
             active = nil
             let stopped = pendingStops
@@ -235,7 +319,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
     // Called only under lock.
     private func start(at time: UInt64, date: Date, publish: (Result) -> Void) {
         guard active == nil, waiting == nil, time >= lastStopHostTime,
-              let track = template.tracks.first else { return }
+              var track = template.tracks.first else { return }
         let id = UUID()
         let exclusions = snapshotExclusions()
         let metronome = MetronomeGrid(template: template, origin: time, bpm: effectiveTempo)
@@ -245,17 +329,24 @@ final class RecordingMIDIInput: @unchecked Sendable {
             publish(.waiting(id: id, template: template, effectiveTempo: effectiveTempo, metronome: metronome))
             return
         }
+        if let resolvedPreset { track.preset = resolvedPreset.reference }
         let start = Start(id: id, hostTime: time, date: date, template: template,
-                          effectiveTempo: effectiveTempo, metronome: metronome)
-        active = Active(start: start, capture: RecordingCapture(startHostTime: time, track: track, exclusions: exclusions))
+                          resolvedPreset: resolvedPreset, effectiveTempo: effectiveTempo, metronome: metronome,
+                          presetUpdateID: presetUpdateID)
+        active = Active(start: start, earliestStopHostTime: time,
+                        capture: RecordingCapture(startHostTime: time, track: track, exclusions: exclusions))
         publish(.started(start))
     }
 
     // Called only under lock. Seed every device at the shared origin before the triggering note is appended.
-    private func beginRecording(from waiting: Waiting, at time: UInt64, publish: (Result) -> Void) {
-        guard let track = waiting.template.tracks.first else { return }
+    private func beginRecording(
+        from waiting: Waiting, at time: UInt64, earliestStopHostTime: UInt64? = nil, publish: (Result) -> Void
+    ) {
+        guard var track = waiting.template.tracks.first else { return }
+        if let resolvedPreset { track.preset = resolvedPreset.reference }
         let start = Start(id: waiting.id, hostTime: time, date: now(), template: waiting.template,
-                          effectiveTempo: effectiveTempo, metronome: waiting.metronome)
+                          resolvedPreset: resolvedPreset, effectiveTempo: effectiveTempo, metronome: waiting.metronome,
+                          presetUpdateID: presetUpdateID)
         let fileOrigin = MetronomeGrid.fileOrigin(forFirstNote: time, grids: waiting.grids)
         var capture = RecordingCapture(startHostTime: fileOrigin, track: track, exclusions: waiting.exclusions)
         for (source, controllers) in waiting.controllers where !disabledSources.contains(source) {
@@ -268,7 +359,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
             }
         }
         self.waiting = nil
-        active = Active(start: start, capture: capture)
+        active = Active(start: start, earliestStopHostTime: earliestStopHostTime ?? time, capture: capture)
         publish(.started(start))
     }
 
@@ -305,9 +396,10 @@ final class RecordingMIDIInput: @unchecked Sendable {
             publish(.cancelledWaiting(waiting.id, template: template))
             return
         }
-        guard let finished = active, time >= finished.start.hostTime else { return }
+        // A template switch can promote the same waiting session before an already stamped Stop arrives.
+        guard let finished = active, time >= finished.earliestStopHostTime else { return }
         active = nil
-        lastStopHostTime = time
+        lastStopHostTime = max(time, finished.start.hostTime)
         // Keep the finalized capture available until main queue delivery or termination claims it.
         pendingStops.append(Stop(start: finished.start, hostTime: time, date: now(),
                                  capture: finished.capture))

@@ -48,6 +48,11 @@
 		A1000001000000000000EA0D /* MetronomeGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA1F /* MetronomeGrid.swift */; };
 		A1000001000000000000EA0E /* Metronome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA22 /* Metronome.swift */; };
 		AABBCCDD00110011AABBCCEE /* vexflow.js in Resources */ = {isa = PBXBuildFile; fileRef = AABBCCDD00110011AABBCCDD /* vexflow.js */; };
+		A1000001000000000000F901 /* SoundFontManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F911 /* SoundFontManager.swift */; };
+		A1000001000000000000F902 /* SF2PresetParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F912 /* SF2PresetParser.swift */; };
+		A1000001000000000000F903 /* SoundFontPresetResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F913 /* SoundFontPresetResolver.swift */; };
+		A1000001000000000000F904 /* SoundFontMIDIMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F914 /* SoundFontMIDIMetadata.swift */; };
+		A1000001000000000000F905 /* SoundFontTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F915 /* SoundFontTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -107,6 +112,11 @@
 		A1000001000000000000EA1F /* MetronomeGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetronomeGrid.swift; sourceTree = "<group>"; };
 		A1000001000000000000EA22 /* Metronome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Metronome.swift; sourceTree = "<group>"; };
 		AABBCCDD00110011AABBCCDD /* vexflow.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = vexflow.js; sourceTree = "<group>"; };
+		A1000001000000000000F911 /* SoundFontManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFontManager.swift; sourceTree = "<group>"; };
+		A1000001000000000000F912 /* SF2PresetParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SF2PresetParser.swift; sourceTree = "<group>"; };
+		A1000001000000000000F913 /* SoundFontPresetResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFontPresetResolver.swift; sourceTree = "<group>"; };
+		A1000001000000000000F914 /* SoundFontMIDIMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFontMIDIMetadata.swift; sourceTree = "<group>"; };
+		A1000001000000000000F915 /* SoundFontTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFontTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -164,6 +174,10 @@
 				A1000001000000000000E5FD /* RecordingStore.swift */,
 				A1000001000000000000EA1A /* RecordingSession.swift */,
 				A1000001000000000000EA1B /* RecordingCapture.swift */,
+				A1000001000000000000F911 /* SoundFontManager.swift */,
+				A1000001000000000000F912 /* SF2PresetParser.swift */,
+				A1000001000000000000F913 /* SoundFontPresetResolver.swift */,
+				A1000001000000000000F914 /* SoundFontMIDIMetadata.swift */,
 				A1000001000000000000EA1C /* RecordingMIDIInput.swift */,
 				A1000001000000000000E5FE /* BPMSaveSheet.swift */,
 				A1000001000000000000E5FF /* ScheduledMIDIEvent.swift */,
@@ -198,6 +212,7 @@
 			children = (
 				A1000001000000000000EA13 /* TemplateManagerTests.swift */,
 				A1000001000000000000EA19 /* TemplateEditorTests.swift */,
+				A1000001000000000000F915 /* SoundFontTests.swift */,
 				A1000001000000000000EA1D /* RecordingCaptureTests.swift */,
 			);
 			path = ImpromptuTests;
@@ -317,6 +332,10 @@
 				A1000001000000000000E6FC /* RecordingStore.swift in Sources */,
 				A1000001000000000000EA08 /* RecordingSession.swift in Sources */,
 				A1000001000000000000EA09 /* RecordingCapture.swift in Sources */,
+				A1000001000000000000F901 /* SoundFontManager.swift in Sources */,
+				A1000001000000000000F902 /* SF2PresetParser.swift in Sources */,
+				A1000001000000000000F903 /* SoundFontPresetResolver.swift in Sources */,
+				A1000001000000000000F904 /* SoundFontMIDIMetadata.swift in Sources */,
 				A1000001000000000000EA0A /* RecordingMIDIInput.swift in Sources */,
 				A1000001000000000000E6FD /* BPMSaveSheet.swift in Sources */,
 				A1000001000000000000E6FE /* ScheduledMIDIEvent.swift in Sources */,
@@ -339,6 +358,7 @@
 			files = (
 				A1000001000000000000EA03 /* TemplateManagerTests.swift in Sources */,
 				A1000001000000000000EA07 /* TemplateEditorTests.swift in Sources */,
+				A1000001000000000000F905 /* SoundFontTests.swift in Sources */,
 				A1000001000000000000EA0B /* RecordingCaptureTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

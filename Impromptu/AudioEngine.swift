@@ -31,7 +31,8 @@ final class AudioEngine: ObservableObject {
     private let sampler         = AVAudioUnitSampler()  // 실시간 MIDI 입력 전용
     private let playbackSampler = AVAudioUnitSampler()  // MIDI 파일 재생 전용
     let metronome: Metronome
-    private var hasAppliedLivePreset = false
+    var onOutputDeviceRestart: (() -> Void)?
+    var onSoundFontSettingsAppeared: (() -> Void)?
 
     // MARK: - 상수
 
@@ -139,14 +140,30 @@ final class AudioEngine: ObservableObject {
 
     // MARK: - Public soundfont API
 
-    /// The active template owns the live instrument selection.
-    func applyLivePreset(_ preset: PresetRef) {
-        guard preset.fontId == "builtin:dls" else { return }
-        if !hasAppliedLivePreset || selectedSoundFont != nil {
-            selectDLS()
-            hasAppliedLivePreset = true
+    /// Loads the live sampler on the main actor, outside the recording input lock.
+    @MainActor
+    func applyLivePreset(_ selected: ResolvedSoundFontPreset) -> SoundFontPresetLoad {
+        Self.loadPreset(selected, on: sampler)
+    }
+
+    private static func loadPreset(
+        _ selected: ResolvedSoundFontPreset, on sampler: AVAudioUnitSampler
+    ) -> SoundFontPresetLoad {
+        SoundFontPresetResolver.load(selected) { preset in
+            if let url = preset.path {
+                try sampler.loadSoundBankInstrument(at: url, program: UInt8(preset.preset.program),
+                                                    bankMSB: 0x79, bankLSB: UInt8(preset.preset.bank))
+            }
+        } loadDLS: { preset in
+            do {
+                try sampler.loadSoundBankInstrument(at: systemDLSURL, program: UInt8(preset.preset.program),
+                                                    bankMSB: UInt8(kAUSampler_DefaultMelodicBankMSB),
+                                                    bankLSB: UInt8(kAUSampler_DefaultBankLSB))
+            } catch {
+                print("[AudioEngine] DLS load failed: \(error)")
+                throw error
+            }
         }
-        setInstrument(program: preset.program)
     }
 
     /// 다운로드 완료 후 목록 재검색. 메인 스레드에서 호출.
@@ -309,8 +326,8 @@ final class AudioEngine: ObservableObject {
         do {
             try engine.outputNode.auAudioUnit.setDeviceID(device.deviceID)
             try engine.start()
-            // 엔진 재시작 후 현재 모드에 맞게 sampler 재로드 (SF2 or DLS)
-            reloadCurrentAudio()
+            if let onOutputDeviceRestart { onOutputDeviceRestart() }
+            else { reloadCurrentAudio() }
             UserDefaults.standard.set(uid, forKey: Keys.outputDeviceUID)
         } catch {
             print("[AudioEngine] setOutputDevice failed: \(error)")
@@ -336,8 +353,8 @@ final class AudioEngine: ObservableObject {
         do {
             try engine.outputNode.auAudioUnit.setDeviceID(defaultID)
             try engine.start()
-            // 엔진 재시작 후 현재 모드에 맞게 sampler 재로드 (SF2 or DLS)
-            reloadCurrentAudio()
+            if let onOutputDeviceRestart { onOutputDeviceRestart() }
+            else { reloadCurrentAudio() }
             UserDefaults.standard.removeObject(forKey: Keys.outputDeviceUID)
         } catch {
             print("[AudioEngine] resetOutputDevice failed: \(error)")
@@ -347,48 +364,12 @@ final class AudioEngine: ObservableObject {
 
     // MARK: - Playback sampler API (스튜디오 @Published 상태 변경 없음)
 
-    /// 재생 전용 샘플러에 사운드폰트/악기를 로드한다.
-    /// selectedSoundFont, isFallbackMode, currentProgram 등 @Published 상태는 일절 변경하지 않는다.
-    /// - Parameters:
-    ///   - soundFontTag: "SF2:XXX" 또는 "DLS:System". 빈 문자열이면 DLS 폴백.
-    ///   - instrumentName: GM 악기명 (예: "Acoustic Grand Piano"). 빈 문자열이면 program 0 사용.
-    func preparePlayback(soundFontTag: String, instrumentName: String) {
-        // 사운드폰트 URL 결정
-        let sfDisplayName = soundFontTag.hasPrefix("SF2:")
-            ? String(soundFontTag.dropFirst(4)) : ""
-
-        let soundURL: URL
-        if sfDisplayName.isEmpty {
-            // 태그 없음 또는 "DLS:System" → 시스템 DLS
-            guard FileManager.default.fileExists(atPath: Self.systemDLSURL.path) else {
-                print("[AudioEngine] playback: 시스템 DLS 없음 — 로드 생략")
-                return
-            }
-            soundURL = Self.systemDLSURL
-        } else if let sf = availableSoundFonts.first(where: {
-            $0.displayName == sfDisplayName || $0.id == sfDisplayName
-        }) {
-            soundURL = sf.url
-        } else {
-            // 해당 SF2 미설치 → DLS 폴백 (경고 없이 자연스럽게)
-            print("[AudioEngine] playback: '\(sfDisplayName)' 미설치 — DLS 폴백")
-            guard FileManager.default.fileExists(atPath: Self.systemDLSURL.path) else { return }
-            soundURL = Self.systemDLSURL
-        }
-
-        // 초기 악기 번호 결정 (MIDI 파일 내 Program Change 이벤트가 이후 덮어씀)
-        let prog = InstrumentList.all.first(where: { $0.name == instrumentName })?.id ?? 0
-
-        do {
-            try playbackSampler.loadSoundBankInstrument(
-                at: soundURL,
-                program: UInt8(clamping: prog),
-                bankMSB: UInt8(kAUSampler_DefaultMelodicBankMSB),
-                bankLSB: UInt8(kAUSampler_DefaultBankLSB)
-            )
-        } catch {
-            print("[AudioEngine] playback load failed: \(error)")
-        }
+    /// Loads the dedicated playback sampler without publishing studio state.
+    @MainActor
+    func preparePlayback(_ selected: ResolvedSoundFontPreset) -> ResolvedSoundFontPreset? {
+        let applied = Self.loadPreset(selected, on: playbackSampler).applied
+        playbackSampler.volume = applied == nil ? 0 : 1
+        return applied
     }
 
     /// 재생 전용 샘플러에 MIDI 이벤트를 전달한다. (백그라운드 스레드 안전)

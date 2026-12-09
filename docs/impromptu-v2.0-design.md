@@ -961,12 +961,12 @@ v2.0에서 미리 도입해두는 추상화로 v3.0 도입 비용을 줄인다.
 
 1. 뱅크 128(드럼 킷)을 Sampler에 넘기는 방식 시험, 목록 포함 여부 재검토
 2. GM 구성 파일의 추가 뱅크 표시
-3. Nice-Instruments-Extended 뱅크 1~3 소리가 Polyphone과 같은지, Yamaha C5의 `0:0`과 `0:5`가 같은 소리인지 (`sf2probe play`)
-4. 폰트 교체 시 메모리 누적 — 샘플러 재사용 vs 매번 생성을 측정해 결정
+3. Nice-Instruments-Extended 뱅크 1~3 소리가 Polyphone과 같은지, Yamaha C5의 `0:0`과 `0:5`가 같은 소리인지 (`sf2probe play`) — **확인 (2026-12-09):** 앱에서 Nice-Instruments-Extended 뱅크 0~3의 program 0이 서로 다른 소리로 재생됨(사용자 청취). Yamaha C5 비교는 파일 없음으로 미확인
+4. ~~폰트 교체 시 메모리 누적 — 샘플러 재사용 vs 매번 생성을 측정해 결정~~ **결정: 재사용 (2026-12-09).** S90ES ↔ DLS 12회 전환 phys_footprint 재사용 90.5 MiB / 매번 생성 89.5 MiB, 차이 없음
 5. 받을 곳 링크 4곳의 정확한 URL과 접속 가능 여부
 6. GeneralUser GS 크래시의 범위 · 원인 (다른 프로그램 24 / 40 등)
-7. Logic: Program Change에 따른 재생 음색 반응, Bank Select 없이 Program Change만 보이는지 / Cubase 미검증
-8. 폰트 파일이 없을 때 DLS 폴백이 `program` 번호를 유지하는지
+7. Logic: Program Change에 따른 재생 음색 반응, Bank Select 없이 Program Change만 보이는지 / Cubase 미검증 — **확인 (2026-12-09, Logic):** 리전명 = 프리셋 이름, Program Change 반응, Bank Select 없음
+8. 폰트 파일이 없을 때 DLS 폴백이 `program` 번호를 유지하는지 — **확인 (2026-12-09):** 유지됨 (저장 메타 · 청취)
 9. 헤더를 읽을 수 없는 파일 · 폴더 하위 폴더 등 스캔 예외 처리 확인
 10. 템플릿 편집기 미리듣기: 세션이 없을 때 미리듣기 후 현재 템플릿 프리셋으로 정확히 되돌아가는지 (세션 중 동작은 §5.3에서 확정)
 11. ~~(노브 BPM) MPK mini IV 노브가 보내는 CC 번호와 값 형식(상대값 인코딩), `decodeDelta` 확정~~ **완료 (2026-12-09, §4.4)**
