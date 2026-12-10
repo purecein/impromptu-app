@@ -37,7 +37,8 @@
 "studio.row.accessibility.play"  = "Play";
 "studio.row.accessibility.stop"  = "Stop";
 "studio.row.accessibility.score" = "View Score";
-"studio.row.accessibility.bpm"   = "Edit BPM";
+"studio.row.button.bpm_meter"   = "BPM & Meter";
+"studio.row.accessibility.bpm"   = "Edit BPM and Time Signature";
 "studio.row.accessibility.finder"= "Show in Finder";
 "studio.row.accessibility.delete"= "Delete";
 
@@ -47,7 +48,7 @@
 "studio.alert.delete.cancel"     = "Cancel";
 
 "studio.sheet.bpm_save"          = "Save Recording";
-"studio.sheet.bpm_edit"          = "Edit BPM";
+"studio.sheet.bpm_edit"          = "Edit BPM and Time Signature";
 
 // MARK: - Settings Sidebar
 
@@ -198,8 +199,9 @@
 // MARK: - BPM Sheet
 
 "bpm.title.save"                 = "Save Recording";
-"bpm.title.edit"                 = "Edit BPM";
-"bpm.hint"                       = "Enter BPM to open on a grid\nin your DAW";
+"bpm.title.edit"                 = "Edit BPM and Time Signature";
+"bpm.hint"                       = "Enter BPM and time signature\nto open on a grid in your DAW";
+"bpm.hint.edit"                  = "Changes are saved to the MIDI file";
 "bpm.button.cancel"              = "Cancel";
 "bpm.button.save"                = "Save";
 

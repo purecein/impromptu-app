@@ -4,21 +4,19 @@ import Foundation
 ///
 /// 가정:
 ///   - PPQN = 480 (MIDIFileWriter 고정값과 일치)
-///   - 박자표: 4/4 고정 (1920 ticks / measure)
 ///   - 클레프: 트레블 고정
 ///
 /// 처리 순서:
 ///   1. noteOn/noteOff 쌍 → RawNote 추출
 ///   2. 원시 tick 공간에서 화음 묶기 (양자화 이전, ≤30 tick 임계값)
 ///   3. 화음 그룹 단위로 양자화 (onset → 16분음표 그리드, duration → 가장 가까운 표준 길이)
-///   4. 4/4 소절 단위 분할 + 쉼표 삽입 (겹치는 음표 건너뜀)
+///   4. 박자표에 따른 소절 단위 분할 + 쉼표 삽입 (겹치는 음표 건너뜀)
 ///   5. MIDI 번호 → VexFlow key ("c/4", "c#/4" …)
 ///   6. JSON 직렬화
 ///
 /// 한계 (v1):
 ///   - 소절 경계를 넘는 음표는 시작 소절에만 표시 (타이 미구현)
 ///   - 겹치는 음표(이미 진행된 cursor 이전에 시작하는 음표)는 건너뜀
-///   - 4/4 박자 고정
 enum ScoreRenderer {
 
     // MARK: - Constants
@@ -28,7 +26,6 @@ enum ScoreRenderer {
     private static let chordThresholdTicks: UInt32 = 30
 
     private static let ppqn:             UInt32 = 480
-    private static let ticksPerMeasure:  UInt32 = 1920   // 4/4 × 480
     private static let quantizeGridTicks: UInt32 = 120   // 16th note
 
     // MARK: - Duration table
@@ -55,6 +52,7 @@ enum ScoreRenderer {
 
     private struct ScoreJSON: Encodable {
         let bpm:      Int
+        let timeSignature: TimeSignature
         let measures: [Measure]
 
         struct Measure: Encodable {
@@ -74,13 +72,16 @@ enum ScoreRenderer {
 
     /// TickedMIDIEvent 배열과 BPM으로 VexFlow JSON 문자열 반환.
     /// 파싱/인코딩 실패 시 빈 measures JSON 반환.
-    static func buildJSON(events: [TickedMIDIEvent], bpm: Int) -> String {
+    static func buildJSON(
+        events: [TickedMIDIEvent], bpm: Int, timeSignature: TimeSignature = MIDIFileWriter.commonTime
+    ) -> String {
+        let ticksPerMeasure = UInt32(timeSignature.numerator) * (4 * ppqn / UInt32(timeSignature.denominator))
         let raw      = extractNotes(from: events)
         let chords   = groupChords(from: raw)       // 양자화 이전 화음 묶기
         let qChords  = quantizeGroups(chords)       // 그룹 단위 양자화
-        let measures = buildMeasures(from: qChords) // 소절 분할 + 쉼표
+        let measures = buildMeasures(from: qChords, ticksPerMeasure: ticksPerMeasure)
 
-        let scoreObj = ScoreJSON(bpm: bpm, measures: measures.map(encodeMeasure))
+        let scoreObj = ScoreJSON(bpm: bpm, timeSignature: timeSignature, measures: measures.map(encodeMeasure))
         let encoder  = JSONEncoder()
         guard let data = try? encoder.encode(scoreObj),
               let str  = String(data: data, encoding: .utf8) else {
@@ -207,23 +208,26 @@ enum ScoreRenderer {
         let midiNotes: [UInt8]  // 비어 있으면 쉼표
     }
 
-    private static func buildMeasures(from groups: [QuantizedGroup]) -> [[BeatSlot]] {
+    private static func buildMeasures(
+        from groups: [QuantizedGroup], ticksPerMeasure: UInt32
+    ) -> [[BeatSlot]] {
         guard !groups.isEmpty else { return [] }
 
         let maxEnd      = groups.map { $0.start + $0.dur }.max() ?? 0
         let numMeasures = max(1, Int((maxEnd + ticksPerMeasure - 1) / ticksPerMeasure))
         var measures: [[BeatSlot]] = []
+        var nextGroup = groups.startIndex
 
         for m in 0..<numMeasures {
             let mStart = UInt32(m) * ticksPerMeasure
             let mEnd   = mStart + ticksPerMeasure
 
-            let inM = groups.filter { $0.start >= mStart && $0.start < mEnd }
-
             var slots:  [BeatSlot] = []
             var cursor: UInt32     = mStart
 
-            for g in inM {
+            while nextGroup < groups.endIndex, groups[nextGroup].start < mEnd {
+                let g = groups[nextGroup]
+                nextGroup += 1
                 // 이미 진행된 cursor 이전 onset이면 건너뜀 (sustained note overlap)
                 guard g.start >= cursor else { continue }
 

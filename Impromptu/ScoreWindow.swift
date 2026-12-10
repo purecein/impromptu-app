@@ -21,9 +21,17 @@ final class ScoreWindowManager {
     static let shared = ScoreWindowManager()
     private var openWindows: [UUID: NSWindowController] = [:]
 
-    /// 항목에 대한 악보 창 열기. 이미 열려 있으면 포커스만.
+    func refresh(item: RecordingItem) {
+        guard let hosting = openWindows[item.id]?.contentViewController as? NSHostingController<ScoreWindowContent> else {
+            return
+        }
+        hosting.rootView.item = item
+    }
+
+    /// 항목에 대한 악보 창 열기. 이미 열려 있으면 최신 파일을 표시하고 포커스한다.
     func open(item: RecordingItem) {
         if let existing = openWindows[item.id] {
+            refresh(item: item)
             existing.window?.makeKeyAndOrderFront(nil)
             return
         }
@@ -67,7 +75,7 @@ final class ScoreWindowManager {
 /// 악보 창 내부 SwiftUI 뷰.
 /// 상단: 파일명 + BPM + 악기명 / 중앙: ScoreView / 하단: [PDF 내보내기] [닫기]
 struct ScoreWindowContent: View {
-    let item:     RecordingItem
+    var item:     RecordingItem
     @ObservedObject var holder: ScoreWebViewHolder
     let onClose:  () -> Void
 

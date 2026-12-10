@@ -3,6 +3,7 @@ import Foundation
 /// SMF Format 0 바이너리를 외부 라이브러리 없이 직접 생성하는 유틸리티.
 struct MIDIFileWriter {
     static let ppqn: UInt16 = 480
+    static let commonTime = TimeSignature(numerator: 4, denominator: 4)
 
     // MARK: - Public API
 
@@ -12,6 +13,7 @@ struct MIDIFileWriter {
         tracks: [String: [TimedMIDIEvent]],
         startHostTime: UInt64,
         bpm: Int,
+        timeSignature: TimeSignature = commonTime,
         date: Date,
         directory: URL? = nil,
         instrumentName: String = "",
@@ -33,6 +35,7 @@ struct MIDIFileWriter {
                 for (track, url) in zip(orderedTracks, urls) {
                     let data = buildSMF(
                         events: track.value, startHostTime: startHostTime, bpm: bpm,
+                        timeSignature: timeSignature,
                         instrumentName: instrumentName, soundFontTag: soundFontTag)
                     try data.write(to: url, options: .withoutOverwriting)
                     savedURLs.append(url)
@@ -99,6 +102,7 @@ struct MIDIFileWriter {
         events: [TimedMIDIEvent],
         startHostTime: UInt64,
         bpm: Int,
+        timeSignature: TimeSignature = commonTime,
         instrumentName: String = "",
         soundFontTag: String = ""
     ) -> Data {
@@ -118,6 +122,7 @@ struct MIDIFileWriter {
         track += [UInt8((tempo >> 16) & 0xFF),
                   UInt8((tempo >> 8) & 0xFF),
                   UInt8(tempo & 0xFF)]
+        track += [0] + timeSignatureEvent(timeSignature)
 
         if !instrumentName.isEmpty || SoundFontMIDIMetadata.decode(soundFontTag) != nil {
             track += metaEvent(type: 0x03, text: instrumentName)
@@ -160,6 +165,7 @@ struct MIDIFileWriter {
         tickEvents: [TickedMIDIEvent],
         ppqn: UInt16,
         bpm: Int,
+        timeSignature: TimeSignature = commonTime,
         trackName: String = "",
         instrumentName: String = "",
         soundFontTag: String = ""
@@ -172,6 +178,7 @@ struct MIDIFileWriter {
         track += [UInt8((tempo >> 16) & 0xFF),
                   UInt8((tempo >> 8)  & 0xFF),
                   UInt8(tempo         & 0xFF)]
+        track += [0] + timeSignatureEvent(timeSignature)
 
         let hasPresetMetadata = SoundFontMIDIMetadata.decode(soundFontTag) != nil
         if !trackName.isEmpty || hasPresetMetadata { track += metaEvent(type: 0x03, text: trackName) }
@@ -200,6 +207,39 @@ struct MIDIFileWriter {
         smf += bigEndian32(UInt32(track.count))
         smf += track
         return smf
+    }
+
+    /// Edit the original track bytes so running status, note-off velocity and deltas survive.
+    static func replacingTimeSignature(
+        in data: Data, parsed: MIDIParseResult, with signature: TimeSignature
+    ) -> Data {
+        var edited = data
+        let event = timeSignatureEvent(signature)
+        let trackStart = parsed.trackRange.lowerBound
+        let range = parsed.firstTimeSignatureRange ?? trackStart..<trackStart
+        // A new event gets a zero delta, leaving the original first event's delta in place.
+        // Replacing an existing event retains its original delta, including in imported files.
+        let bytes = parsed.firstTimeSignatureRange == nil ? [0] + event : event
+        edited.replaceSubrange(range, with: bytes)
+        let trackLength = parsed.trackRange.count + bytes.count - range.count
+        if trackLength != parsed.trackRange.count {
+            edited.replaceSubrange((trackStart - 4)..<trackStart, with: bigEndian32(UInt32(trackLength)))
+        }
+        return edited
+    }
+
+    static func normalizedTimeSignature(_ signature: TimeSignature) -> TimeSignature {
+        // Template storage can contain values written before the editor validated them.
+        guard (1...255).contains(signature.numerator),
+              [1, 2, 4, 8, 16].contains(signature.denominator) else { return commonTime }
+        return signature
+    }
+
+    private static func timeSignatureEvent(_ input: TimeSignature) -> [UInt8] {
+        let signature = normalizedTimeSignature(input)
+        let denominator = signature.denominator
+        return [0xFF, 0x58, 0x04, UInt8(signature.numerator),
+                UInt8(denominator.trailingZeroBitCount), UInt8(96 / denominator), 8]
     }
 
     // MARK: - Meta event helper

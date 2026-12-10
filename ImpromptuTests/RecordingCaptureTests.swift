@@ -689,6 +689,8 @@ struct RecordingCaptureTests {
         try await withStore(mode: .auto) { store, manager, directory, _ in
             var template = manager.getDefault()
             template.tempo = Tempo(bpm: 96, isFreeTempo: true)
+            let capturedMeter = TimeSignature(numerator: 7, denominator: 8)
+            template.timeSignature = capturedMeter
             template.recordingStartMode = .immediate
             template.tracks[0].preset.program = 35
             try manager.save(template)
@@ -700,6 +702,7 @@ struct RecordingCaptureTests {
             #expect(store.session.template == template)
 
             template.tempo.bpm = 140
+            template.timeSignature = MIDIFileWriter.commonTime
             template.tracks[0].preset.program = 55
             try manager.save(template)
             store.receiveMIDI(.noteOn(channel: 2, note: 60, velocity: 100), hostTime: 120, source: "Keyboard")
@@ -719,6 +722,7 @@ struct RecordingCaptureTests {
             for url in item.savedURLs {
                 let result = try MIDIFileReader.parse(url: url)
                 #expect(result.bpm == 96)
+                #expect(result.timeSignature == capturedMeter)
                 #expect(result.instrumentName == InstrumentList.all.first(where: { $0.id == 35 })?.name)
                 #expect(result.trackName == result.instrumentName)
                 let restored = try #require(SoundFontMIDIMetadata.decode(result.soundFontTag))
@@ -738,6 +742,7 @@ struct RecordingCaptureTests {
         try await withStore(mode: .dialog) { store, manager, _, _ in
             var original = manager.getDefault()
             original.tempo.bpm = 96
+            original.timeSignature = TimeSignature(numerator: 3, denominator: 4)
             try manager.save(original)
             store.startRecording(hostTime: 100)
             store.receiveMIDI(.noteOn(channel: 2, note: 60, velocity: 80), hostTime: 120, source: "A")
@@ -746,6 +751,7 @@ struct RecordingCaptureTests {
             let item = try #require(store.items.first)
             #expect(store.showBPMSheet)
             #expect(store.defaultBPM == 96)
+            #expect(store.defaultTimeSignature == original.timeSignature)
             store.cancelSave()
 
             var replacement = Template.makeDefault()
@@ -762,9 +768,13 @@ struct RecordingCaptureTests {
 
             store.retrySave(itemID: item.id)
             #expect(store.defaultBPM == 96)
-            store.savePending(bpm: store.defaultBPM)
+            #expect(store.defaultTimeSignature == original.timeSignature)
+            let enteredMeter = TimeSignature(numerator: 6, denominator: 8)
+            store.savePending(bpm: store.defaultBPM, timeSignature: enteredMeter)
             let url = try #require(store.items.first?.savedURLs.first)
-            #expect(try MIDIFileReader.parse(url: url).bpm == 96)
+            let parsed = try MIDIFileReader.parse(url: url)
+            #expect(parsed.bpm == 96)
+            #expect(parsed.timeSignature == enteredMeter)
         }
     }
 
@@ -1838,6 +1848,115 @@ struct RecordingCaptureTests {
             #expect(controllerNumbers(take).isEmpty)
             #expect(controllerNumbers(try MIDIFileReader.parse(url: b)) == [24])
         }
+    }
+
+    @Test(arguments: [
+        (4, 4, 2, 24), (3, 4, 2, 24), (6, 8, 3, 12),
+        (7, 8, 3, 12), (2, 2, 1, 48), (12, 16, 4, 6)
+    ])
+    func writesExactTimeSignatureAndReadsItBack(numerator: Int, denominator: Int, exponent: Int, clocks: Int) throws {
+        let signature = TimeSignature(numerator: numerator, denominator: denominator)
+        let data = MIDIFileWriter.buildSMF(events: [], startHostTime: 0, bpm: 120, timeSignature: signature)
+        #expect(Array(data[29..<37]) == [0, 0xFF, 0x58, 4, UInt8(numerator), UInt8(exponent), UInt8(clocks), 8])
+        #expect(try MIDIFileReader.parse(data: data).timeSignature == signature)
+    }
+
+    @Test func readsLegacyCommonTimeAndUsesOnlyTheFirstTimeSignature() throws {
+        let end: [UInt8] = [0, 0xFF, 0x2F, 0]
+        let legacy = smf(track: end)
+        let parsedLegacy = try MIDIFileReader.parse(data: legacy)
+        #expect(parsedLegacy.timeSignature == MIDIFileWriter.commonTime)
+
+        let first: [UInt8] = [0, 0xFF, 0x58, 4, 3, 2, 24, 8]
+        let later: [UInt8] = [0x8B, 0x20, 0xFF, 0x58, 4, 6, 3, 12, 8]
+        let waltz = TimeSignature(numerator: 3, denominator: 4)
+        #expect(try MIDIFileReader.parse(data: smf(track: first + later + end)).timeSignature == waltz)
+        #expect(MIDIFileWriter.replacingTimeSignature(in: legacy, parsed: parsedLegacy, with: waltz)
+                == smf(track: first + end))
+    }
+
+    @Test @MainActor func editsMeterWithoutChangingAnyOtherEventBytesThenEditsTempoAndMeter() async throws {
+        try await withStore(mode: .dialog) { store, _, directory, _ in
+            let tempo: [UInt8] = [0, 0xFF, 0x51, 3, 0x07, 0xA1, 0x20]
+            let oldMeter: [UInt8] = [0, 0xFF, 0x58, 4, 4, 2, 24, 8]
+            let newMeter: [UInt8] = [0, 0xFF, 0x58, 4, 7, 3, 12, 8]
+            let events: [UInt8] = [
+                0, 0xFF, 0x03, 1, 65,       // track name
+                0, 0xC0, 35,                // program
+                0, 0xB0, 64, 127,           // pedal down
+                0x81, 0x00, 0x90, 60, 100,  // note-on after a multi-byte delta
+                1, 64, 90,                  // running status
+                0x83, 0x60, 0x80, 60, 50,   // nonzero release velocity
+                1, 64, 40,                  // running status
+                0, 0xB0, 64, 0,
+                0, 0xFF, 0x2F, 0
+            ]
+            let original = smf(track: tempo + oldMeter + events)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent("Impromptu_261210_100000.mid")
+            try original.write(to: url)
+            store.scanDiskFiles()
+            let item = try #require(store.items.first)
+            let septuple = TimeSignature(numerator: 7, denominator: 8)
+            store.editBPM(itemID: item.id, newBPM: 120, timeSignature: septuple)
+            #expect(try Data(contentsOf: url) == smf(track: tempo + newMeter + events))
+            #expect(store.items.first?.timeSignature == septuple)
+            let before = try MIDIFileReader.parse(url: url)
+
+            let cutTime = TimeSignature(numerator: 2, denominator: 2)
+            store.editBPM(itemID: item.id, newBPM: 96, timeSignature: cutTime)
+            let after = try MIDIFileReader.parse(url: url)
+            #expect(after.timeSignature == cutTime)
+            #expect(after.bpm == 96)
+            #expect(after.ppqn == 480)
+            #expect(after.trackName == before.trackName)
+            #expect(after.tickEvents.map(\.absoluteTick) == before.tickEvents.map(\.absoluteTick))
+        }
+    }
+
+    @Test(arguments: [(3, 4, 1440), (6, 8, 1440), (7, 8, 1680), (2, 2, 1920)])
+    func splitsScoreOnTimeSignatureBoundaries(numerator: Int, denominator: Int, expectedTicks: Int) throws {
+        let measureTicks = UInt32(expectedTicks)
+        let starts: [UInt32] = [0, measureTicks - 480, measureTicks, 2 * measureTicks]
+        let events = starts.flatMap { start in
+            [
+                TickedMIDIEvent(event: .noteOn(channel: 0, note: 60, velocity: 90), absoluteTick: start),
+                TickedMIDIEvent(event: .noteOff(channel: 0, note: 60), absoluteTick: start + 240)
+            ]
+        }
+        let signature = TimeSignature(numerator: numerator, denominator: denominator)
+        let json = ScoreRenderer.buildJSON(events: events, bpm: 120, timeSignature: signature)
+        let jsonObject = try JSONSerialization.jsonObject(with: Data(json.utf8))
+        let score = try #require(jsonObject as? [String: Any])
+        #expect(score["timeSignature"] as? [String: Int] == ["numerator": numerator, "denominator": denominator])
+        let measures = try #require(score["measures"] as? [[String: Any]])
+        #expect(measures.count == 3)
+        let baseTicks: [String: UInt32] = ["w": 1920, "h": 960, "q": 480, "8": 240, "16": 120]
+        var noteCounts: [Int] = []
+        for measure in measures {
+            let notes = try #require(measure["notes"] as? [[String: Any]])
+            var total: UInt32 = 0
+            var noteCount = 0
+            for note in notes {
+                let duration = try #require(note["duration"] as? String)
+                let isRest = try #require(note["isRest"] as? Bool)
+                let base = try #require(baseTicks[isRest ? String(duration.dropLast()) : duration])
+                let dots = try #require(note["dots"] as? Int)
+                total += dots == 0 ? base : base + base / 2
+                if !isRest { noteCount += 1 }
+            }
+            #expect(total == measureTicks)
+            noteCounts.append(noteCount)
+        }
+        #expect(noteCounts == [2, 1, 1])
+    }
+
+    private func smf(track: [UInt8]) -> Data {
+        var result = MIDIFileWriter.buildSMF(events: [], startHostTime: 0, bpm: 120)
+        let count = UInt32(track.count).bigEndian
+        result.replaceSubrange(18..<22, with: withUnsafeBytes(of: count, Array.init))
+        result.replaceSubrange(22..<result.count, with: track)
+        return result
     }
 
     @MainActor

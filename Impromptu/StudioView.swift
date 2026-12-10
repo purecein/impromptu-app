@@ -56,18 +56,25 @@ struct StudioView: View {
             BPMSaveSheet(
                 title: String(localized: "studio.sheet.bpm_save"),
                 initialBPM: recordingStore.defaultBPM,
-                onSave:   { bpm in recordingStore.savePending(bpm: bpm) },
+                initialTimeSignature: recordingStore.defaultTimeSignature,
+                onSave: { bpm, signature in recordingStore.savePending(bpm: bpm, timeSignature: signature) },
                 onCancel: recordingStore.cancelSave
             )
         }
 
         // ── BPM 편집 시트 ────────────────────────────────────────────────────
         .sheet(item: $bpmEditItem) { item in
+            let parsed = item.savedURLs.first.flatMap { try? MIDIFileReader.parse(url: $0) }
             BPMSaveSheet(
                 title: String(localized: "studio.sheet.bpm_edit"),
-                initialBPM: item.savedBPM ?? recordingStore.defaultBPM,
-                onSave: { bpm in
-                    recordingStore.editBPM(itemID: item.id, newBPM: bpm)
+                filename: item.savedURLs.first?.deletingPathExtension().lastPathComponent ?? item.displayName,
+                initialBPM: parsed?.bpm ?? item.savedBPM ?? recordingStore.defaultBPM,
+                initialTimeSignature: parsed?.timeSignature ?? item.timeSignature,
+                onSave: { bpm, signature in
+                    recordingStore.editBPM(itemID: item.id, newBPM: bpm, timeSignature: signature)
+                    if let updated = recordingStore.items.first(where: { $0.id == item.id }) {
+                        ScoreWindowManager.shared.refresh(item: updated)
+                    }
                     bpmEditItem = nil
                 },
                 onCancel: { bpmEditItem = nil }
@@ -326,13 +333,14 @@ private struct RecordingRow: View {
                     .controlSize(.small)
                     .accessibilityLabel("studio.row.accessibility.score")
 
-                    // BPM 편집
+                    // BPM · 박자 편집
                     Button { onBPMEdit() } label: {
-                        Image(systemName: "metronome")
+                        Label("studio.row.button.bpm_meter", systemImage: "metronome")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .accessibilityLabel("studio.row.accessibility.bpm")
+                    .help("studio.row.accessibility.bpm")
 
                     // Finder에서 열기
                     Button {

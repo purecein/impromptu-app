@@ -20,14 +20,17 @@ struct RecordingItem: Identifiable {
     let id: UUID
     let date: Date
     var state: ItemState
+    var timeSignature: TimeSignature
     /// 저장 당시 악기 / 사운드폰트 정보 (파일 목록 표시용).
     var fileInfo: MIDIFileInfo
 
-    init(date: Date, state: ItemState, fileInfo: MIDIFileInfo = .empty) {
+    init(date: Date, state: ItemState, fileInfo: MIDIFileInfo = .empty,
+         timeSignature: TimeSignature = MIDIFileWriter.commonTime) {
         self.id       = UUID()
         self.date     = date
         self.state    = state
         self.fileInfo = fileInfo
+        self.timeSignature = timeSignature
     }
 
     enum ItemState {
@@ -89,7 +92,8 @@ struct RecordingItem: Identifiable {
 
         return RecordingItem(date: date,
                              state: .saved(urls: [url], bpm: bpm, duration: duration),
-                             fileInfo: fileInfo)
+                             fileInfo: fileInfo,
+                             timeSignature: parsed?.timeSignature ?? MIDIFileWriter.commonTime)
     }
 
     // MARK: - Helpers

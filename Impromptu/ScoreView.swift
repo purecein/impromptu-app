@@ -15,6 +15,7 @@ struct ScoreView: NSViewRepresentable {
 
     let events: [TickedMIDIEvent]
     let bpm:    Int
+    let timeSignature: TimeSignature
 
     /// 생성된 WKWebView 참조를 외부에 전달하는 콜백 (PDF 내보내기 등에 활용)
     var onWebViewCreated: ((WKWebView) -> Void)? = nil
@@ -26,13 +27,16 @@ struct ScoreView: NSViewRepresentable {
         let parsed  = try? MIDIFileReader.parse(url: url)
         self.events = parsed?.tickEvents ?? []
         self.bpm    = parsed?.bpm ?? 120
+        self.timeSignature = parsed?.timeSignature ?? MIDIFileWriter.commonTime
         self.onWebViewCreated = onWebViewCreated
     }
 
     /// 이미 파싱된 이벤트 배열로 생성
-    init(events: [TickedMIDIEvent], bpm: Int, onWebViewCreated: ((WKWebView) -> Void)? = nil) {
+    init(events: [TickedMIDIEvent], bpm: Int, timeSignature: TimeSignature = MIDIFileWriter.commonTime,
+         onWebViewCreated: ((WKWebView) -> Void)? = nil) {
         self.events = events
         self.bpm    = bpm
+        self.timeSignature = timeSignature
         self.onWebViewCreated = onWebViewCreated
     }
 
@@ -49,7 +53,7 @@ struct ScoreView: NSViewRepresentable {
         webView.loadHTMLString(Self.htmlTemplate, baseURL: baseURL)
 
         // JSON은 didFinish 후 렌더링 — Coordinator에 큐잉
-        context.coordinator.pendingJSON = ScoreRenderer.buildJSON(events: events, bpm: bpm)
+        context.coordinator.pendingJSON = ScoreRenderer.buildJSON(events: events, bpm: bpm, timeSignature: timeSignature)
 
         // 참조 전달
         onWebViewCreated?(webView)
@@ -57,7 +61,7 @@ struct ScoreView: NSViewRepresentable {
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        let json = ScoreRenderer.buildJSON(events: events, bpm: bpm)
+        let json = ScoreRenderer.buildJSON(events: events, bpm: bpm, timeSignature: timeSignature)
         guard json != context.coordinator.lastRenderedJSON else { return }
         context.coordinator.lastRenderedJSON = json
 
@@ -133,6 +137,10 @@ struct ScoreView: NSViewRepresentable {
           return;
         }
 
+        var meter = data.timeSignature;
+        var signature = meter.numerator + '/' + meter.denominator;
+        var beamGroups = VF.Beam.getDefaultBeamGroups(signature);
+
         // 레이아웃 계산 — 첫 소절은 클레프+박자표 포함으로 넓게
         var FIRST_W = 290;
         var OTHER_W = 200;
@@ -149,17 +157,19 @@ struct ScoreView: NSViewRepresentable {
           var w       = isFirst ? FIRST_W : OTHER_W;
 
           var stave = new VF.Stave(x, 12, w - 10);
-          if (isFirst) { stave.addClef('treble').addTimeSignature('4/4'); }
+          if (isFirst) { stave.addClef('treble').addTimeSignature(signature); }
           stave.setContext(ctx).draw();
 
           var noteObjs = (measure.notes || []).map(function(n) {
-            // dots는 constructor에 넘기지 않는다.
-            // constructor의 dots: N 과 addDotToAll() 을 동시에 쓰면
-            // addDot() 내부에서 this.dots++ 가 중복 호출되어 이중점이 된다.
+            // The duration suffix sets rhythmic ticks. Dot modifiers draw the glyphs.
+            var duration = n.duration;
+            if (n.dots) {
+              duration = n.isRest ? duration.slice(0, -1) + 'dr' : duration + 'd';
+            }
             var sn = new VF.StaveNote({
               clef:     'treble',
               keys:     n.keys,
-              duration: n.duration
+              duration: duration
             });
 
             // 임시표
@@ -179,11 +189,13 @@ struct ScoreView: NSViewRepresentable {
           });
 
           if (noteObjs.length > 0) {
-            var voice = new VF.Voice({ num_beats: 4, beat_value: 4 }).setStrict(false);
+            var beams = VF.Beam.generateBeams(noteObjs, { groups: beamGroups });
+            var voice = new VF.Voice({ num_beats: meter.numerator, beat_value: meter.denominator }).setStrict(false);
             voice.addTickables(noteObjs);
             var innerW = w - (isFirst ? 95 : 25);
             new VF.Formatter().joinVoices([voice]).format([voice], innerW);
             voice.draw(ctx, stave);
+            beams.forEach(function(beam) { beam.setContext(ctx).draw(); });
           }
 
           x += w;

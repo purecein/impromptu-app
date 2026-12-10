@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// SMF Format 0 파일의 파싱 결과.
 struct TickedMIDIEvent {
@@ -8,6 +9,10 @@ struct TickedMIDIEvent {
 
 struct MIDIParseResult {
     let bpm: Int
+    let timeSignature: TimeSignature
+    let trackRange: Range<Int>
+    // Status through payload, excluding the preceding delta.
+    let firstTimeSignatureRange: Range<Int>?
     let ppqn: UInt16
     let durationSeconds: TimeInterval
     let tickEvents: [TickedMIDIEvent]
@@ -21,6 +26,7 @@ struct MIDIParseResult {
 }
 
 enum MIDIFileReader {
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Impromptu", category: "MIDIFileReader")
     enum ParseError: Error {
         case invalidHeader
         case unsupportedFormat
@@ -59,6 +65,7 @@ enum MIDIFileReader {
         }
         pos += 4
         let trackLen = readU32(data, at: pos); pos += 4
+        let trackStart = pos
         let trackEnd = pos + Int(trackLen)
         guard trackEnd <= data.count else { throw ParseError.truncated }
 
@@ -70,6 +77,9 @@ enum MIDIFileReader {
         var trackName = ""
         var instrumentName = ""
         var soundFontTag   = ""
+        var timeSignature = MIDIFileWriter.commonTime
+        var firstTimeSignatureRange: Range<Int>?
+        var ignoredTimeSignatures = 0
 
         while pos < trackEnd {
             // VLQ delta time
@@ -97,6 +107,7 @@ enum MIDIFileReader {
             if statusByte == 0xFF {
                 // ── Meta event ───────────────────────────────────────────────
                 guard pos < trackEnd else { break }
+                let metaStart = pos - 1
                 let metaType = data[pos]; pos += 1
                 let (metaLen, p2) = readVLQ(data, at: pos, limit: trackEnd)
                 pos = p2
@@ -107,6 +118,19 @@ enum MIDIFileReader {
                     tempoMicros = (UInt32(data[pos]) << 16)
                                 | (UInt32(data[pos+1]) << 8)
                                 |  UInt32(data[pos+2])
+                case 0x58:
+                    guard metaEnd <= trackEnd else { throw ParseError.truncated }
+                    if firstTimeSignatureRange != nil {
+                        ignoredTimeSignatures += 1
+                    } else {
+                        firstTimeSignatureRange = metaStart..<metaEnd
+                        if metaLen == 4, data[pos] > 0, data[pos + 1] <= 4 {
+                            timeSignature = TimeSignature(numerator: Int(data[pos]),
+                                                          denominator: 1 << Int(data[pos + 1]))
+                        } else {
+                            logger.warning("Invalid or unsupported initial time signature. Using 4/4.")
+                        }
+                    }
                 case 0x03 where metaEnd <= trackEnd:
                     trackName = String(bytes: data[pos..<metaEnd], encoding: .utf8) ?? ""
                 case 0x04 where metaEnd <= trackEnd:
@@ -187,6 +211,10 @@ enum MIDIFileReader {
             }
         }
 
+        if ignoredTimeSignatures > 0 {
+            logger.notice("Ignored \(ignoredTimeSignatures, privacy: .public) subsequent MIDI time signature events.")
+        }
+
         // ── Tick → nanoseconds ───────────────────────────────────────────────
         let nsPerTick = Double(tempoMicros) * 1_000.0 / Double(max(ppqn, 1))
         let scheduledEvents = tickEvents.map { te in
@@ -201,6 +229,9 @@ enum MIDIFileReader {
 
         return MIDIParseResult(
             bpm: max(1, bpm),
+            timeSignature: timeSignature,
+            trackRange: trackStart..<trackEnd,
+            firstTimeSignatureRange: firstTimeSignatureRange,
             ppqn: ppqn,
             durationSeconds: durationSeconds,
             tickEvents: tickEvents,

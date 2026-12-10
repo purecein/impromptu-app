@@ -39,6 +39,10 @@ final class RecordingStore: ObservableObject {
     /// 재시도할 때도 해당 녹음의 세션 BPM을 사용한다.
     var defaultBPM: Int { pendingSaveItemID.flatMap { unsavedBPM[$0] } ?? session.effectiveTempo }
 
+    var defaultTimeSignature: TimeSignature {
+        items.first { $0.id == pendingSaveItemID }?.timeSignature ?? currentTemplate.timeSignature
+    }
+
     private var saveDirectory: URL {
         directoryOverride ?? settings?.saveDirectory ?? MIDIFileWriter.savesDirectory()
     }
@@ -268,7 +272,8 @@ final class RecordingStore: ObservableObject {
         let item = RecordingItem(
             date: stop.date,
             state: .unsaved(tracks: tracks, startHostTime: stop.capture.startHostTime),
-            fileInfo: fileInfo
+            fileInfo: fileInfo,
+            timeSignature: MIDIFileWriter.normalizedTimeSignature(stop.start.template.timeSignature)
         )
         let bpm = stop.start.effectiveTempo
         unsavedBPM[item.id] = bpm
@@ -299,26 +304,28 @@ final class RecordingStore: ObservableObject {
 
     // MARK: - Save / Cancel
 
-    func savePending(bpm: Int) {
+    func savePending(bpm: Int, timeSignature: TimeSignature? = nil) {
         defer { pendingSaveItemID = nil; showBPMSheet = false }
 
         guard let id = pendingSaveItemID else { return }
-        save(itemID: id, bpm: bpm)
+        save(itemID: id, bpm: bpm, timeSignature: timeSignature)
     }
 
-    private func save(itemID id: UUID, bpm: Int) {
+    private func save(itemID id: UUID, bpm: Int, timeSignature: TimeSignature? = nil) {
         guard let idx = items.firstIndex(where: { $0.id == id }),
               case .unsaved(let tracks, let startTime) = items[idx].state else { return }
 
         let info = items[idx].fileInfo
+        let signature = MIDIFileWriter.normalizedTimeSignature(timeSignature ?? items[idx].timeSignature)
         do {
             let urls = try MIDIFileWriter.save(
                 tracks: tracks, startHostTime: startTime,
-                bpm: bpm, date: items[idx].date, directory: saveDirectory,
+                bpm: bpm, timeSignature: signature, date: items[idx].date, directory: saveDirectory,
                 instrumentName: info.instrumentName,
                 soundFontTag:   info.soundFontName
             )
             let duration = RecordingItem.computeDuration(tracks: tracks, startHostTime: startTime)
+            items[idx].timeSignature = signature
             items[idx].state = .saved(urls: urls, bpm: bpm, duration: duration)
             unsavedBPM.removeValue(forKey: id)
         } catch {
@@ -335,22 +342,35 @@ final class RecordingStore: ObservableObject {
         if !savesAutomatically { onStudioPresentationRequested?() }
     }
 
-    // MARK: - BPM edit
+    // MARK: - BPM and time signature edit
 
-    func editBPM(itemID: UUID, newBPM: Int) {
+    func editBPM(itemID: UUID, newBPM: Int, timeSignature: TimeSignature? = nil) {
         guard let idx = items.firstIndex(where: { $0.id == itemID }),
-              case .saved(let urls, _, _) = items[idx].state else { return }
+              case .saved(let urls, _, let duration) = items[idx].state else { return }
 
-        for url in urls {
-            guard let result = try? MIDIFileReader.parse(url: url) else { continue }
-            // 원본의 트랙명, 악기명과 사운드폰트 태그를 보존한다.
-            let newData = MIDIFileWriter.buildSMFFromTicks(
-                tickEvents: result.tickEvents, ppqn: result.ppqn, bpm: newBPM,
-                trackName: result.trackName, instrumentName: result.instrumentName, soundFontTag: result.soundFontTag)
-            try? newData.write(to: url)
+        for (index, url) in urls.enumerated() {
+            do {
+                let data = try Data(contentsOf: url)
+                let result = try MIDIFileReader.parse(data: data)
+                let signature = MIDIFileWriter.normalizedTimeSignature(timeSignature ?? result.timeSignature)
+                let edited: Data
+                if newBPM != result.bpm {
+                    edited = MIDIFileWriter.buildSMFFromTicks(
+                        tickEvents: result.tickEvents, ppqn: result.ppqn, bpm: newBPM,
+                        timeSignature: signature, trackName: result.trackName,
+                        instrumentName: result.instrumentName, soundFontTag: result.soundFontTag)
+                } else {
+                    edited = MIDIFileWriter.replacingTimeSignature(in: data, parsed: result, with: signature)
+                }
+                if edited != data { try edited.write(to: url, options: .atomic) }
+                if index == 0 {
+                    items[idx].timeSignature = signature
+                    items[idx].state = .saved(urls: urls, bpm: newBPM, duration: duration)
+                }
+            } catch {
+                print("[RecordingStore] MIDI 편집 실패: \(error)")
+            }
         }
-        let duration = items[idx].duration ?? 0
-        items[idx].state = .saved(urls: urls, bpm: newBPM, duration: duration)
     }
 
     // MARK: - Delete
