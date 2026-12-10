@@ -117,6 +117,8 @@
 
 "settings.midi.section.devices"  = "입력 장치";
 "settings.midi.no_device"        = "연결된 MIDI 장치 없음";
+"settings.midi.activity.receiving" = "MIDI 신호 수신 중";
+"settings.midi.activity.idle" = "MIDI 신호 없음";
 "settings.midi.sound_effect"     = "레코딩 시작 / 종료 시 효과음 재생";
 "settings.midi.trigger.start"    = "시작";
 "settings.midi.trigger.stop"     = "종료";

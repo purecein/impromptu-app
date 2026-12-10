@@ -48,11 +48,11 @@ final class SettingsNavigation {
 }
 
 struct SettingsView: View {
-    @EnvironmentObject var midiManager: MIDIManager
     @EnvironmentObject var audioEngine: AudioEngine
     @EnvironmentObject var settings:    SettingsStore
 
     @Environment(SettingsNavigation.self) private var navigation
+    @State private var portActivity = PortActivityMonitor()
 
     var body: some View {
         NavigationSplitView {
@@ -96,12 +96,15 @@ struct SettingsView: View {
     private var midiSection: some View {
         Form {
             Section("settings.midi.section.devices") {
-                if midiManager.connectedSources.isEmpty {
+                if portActivity.sources.isEmpty {
                     Text("settings.midi.no_device")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(midiManager.connectedSources, id: \.self) { source in
-                        deviceRow(for: source)
+                    ForEach(portActivity.sources) { source in
+                        deviceRow(
+                            for: source.displayName,
+                            isActive: portActivity.activeEndpoints.contains(source.id)
+                        )
                     }
                 }
             }
@@ -118,17 +121,35 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("settings.sidebar.midi")
+        .onAppear { portActivity.start() }
+        .onDisappear { portActivity.stop() }
+        .task {
+            while !Task.isCancelled {
+                portActivity.sample()
+                try? await Task.sleep(for: .milliseconds(34))
+            }
+        }
     }
 
     @ViewBuilder
-    private func deviceRow(for displayName: String) -> some View {
+    private func deviceRow(for displayName: String, isActive: Bool) -> some View {
         let key        = MIDIManager.normalizedName(displayName)
         let isEnabled  = !settings.disabledSources.contains(key)
         let triggers   = settings.deviceTriggers[key]
 
         VStack(alignment: .leading, spacing: 8) {
-            Toggle(displayName, isOn: enabledBinding(for: key))
-                .fontWeight(.medium)
+            Toggle(isOn: enabledBinding(for: key)) {
+                HStack(spacing: 6) {
+                    Image(systemName: isActive ? "circle.fill" : "circle")
+                        .font(.system(size: 9))
+                        .foregroundStyle(isActive ? Color.green : Color.secondary)
+                        .accessibilityLabel(Text(isActive
+                            ? "settings.midi.activity.receiving"
+                            : "settings.midi.activity.idle"))
+                    Text(displayName)
+                }
+            }
+            .fontWeight(.medium)
 
             if isEnabled {
                 TriggerRow(

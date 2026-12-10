@@ -117,6 +117,8 @@
 
 "settings.midi.section.devices"  = "Input Devices";
 "settings.midi.no_device"        = "No MIDI devices connected";
+"settings.midi.activity.receiving" = "MIDI signal received";
+"settings.midi.activity.idle" = "No MIDI signal";
 "settings.midi.sound_effect"     = "Play sound effect on record start / stop";
 "settings.midi.trigger.start"    = "Start";
 "settings.midi.trigger.stop"     = "Stop";
