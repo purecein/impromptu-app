@@ -56,6 +56,39 @@ struct TemplateManagerTests {
         }
     }
 
+    @Test func loadRepairsInvalidMetersAndTemposOnlyInMemory() throws {
+        try withStore { store in
+            var stored = [
+                makeTemplate("Zero denominator"), makeTemplate("Zero numerator"),
+                makeTemplate("High numerator"), makeTemplate("Whole-note meter")
+            ]
+            stored[0].timeSignature = TimeSignature(numerator: 4, denominator: 0)
+            stored[1].timeSignature = TimeSignature(numerator: 0, denominator: 4)
+            stored[2].timeSignature = TimeSignature(numerator: 33, denominator: 16)
+            stored[3].timeSignature = TimeSignature(numerator: 1, denominator: 1)
+            stored[0].tempo.bpm = 0
+            stored[2].tempo.bpm = 241
+            try store.writeJSON(stored)
+            let original = try Data(contentsOf: store.file)
+            store.setDefaultID(stored[1].id)
+
+            let manager = store.makeManager()
+            #expect(manager.templates.map(\.id) == stored.map(\.id))
+            #expect(manager.templates.map(\.timeSignature) == [
+                MIDIFileWriter.commonTime, MIDIFileWriter.commonTime, stored[2].timeSignature, stored[3].timeSignature
+            ])
+            #expect(manager.templates.map { $0.tempo.bpm } == [40, 97, 240, 97])
+            #expect(manager.templates.allSatisfy { $0.tempo.isFreeTempo })
+            #expect(manager.getDefault().id == stored[1].id)
+            #expect(try Data(contentsOf: store.file) == original)
+
+            var edited = manager.templates[0]
+            edited.name = "Edited"
+            try manager.save(edited)
+            #expect(try store.readJSON() == manager.templates)
+        }
+    }
+
     @Test func cannotDeleteDefaultAndCanDeleteFormerDefault() throws {
         try withStore { store in
             let manager = store.makeManager()
@@ -121,7 +154,7 @@ struct TemplateManagerTests {
             #expect(manager.getDefault().name == "Default")
             #expect(manager.getDefault().isDefault)
             #expect(store.defaultID == manager.getDefault().id)
-            #expect(try store.readJSON() == manager.templates)
+            #expect(try store.readJSON().isEmpty)
         }
     }
 
@@ -197,11 +230,12 @@ struct TemplateManagerTests {
     }
 
     private func expectRepair(_ store: Store, order: [UUID], defaultID: UUID) throws {
+        let original = try Data(contentsOf: store.file)
         let manager = store.makeManager()
         #expect(manager.templates.map(\.id) == order)
         #expect(manager.templates.filter(\.isDefault).map(\.id) == [defaultID])
         #expect(store.defaultID == defaultID)
-        #expect(try store.readJSON() == manager.templates)
+        #expect(try Data(contentsOf: store.file) == original)
     }
 
     private func makeTemplate(_ name: String) -> Template {

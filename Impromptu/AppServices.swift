@@ -28,7 +28,8 @@ final class AppServices: ObservableObject {
                                        midiSources: midiManager.sourceUpdates,
                                        resolvePreset: soundFonts.resolve,
                                        applyLivePreset: preview.applyCanonical,
-                                       setMetronomeGrid: audioEngine.metronome.setGrid)
+                                       setMetronomeGrid: audioEngine.metronome.setGrid,
+                                       liveScoreWindow: ScoreWindowManager.shared)
             preview.attach(to: store)
             Self.editorPreview = preview
             // The output restart keeps the attached sampler. Let an armed or active take keep its preset.

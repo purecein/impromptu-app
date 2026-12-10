@@ -49,7 +49,7 @@ final class TemplateManager {
             guard Set(stored.map(\.id)).count == stored.count else { throw StorageError.duplicateTemplateIDs }
             for template in stored { try validate(template) }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return loadAndRepair([], storedID: storedID)
+            return loadAndRepair([], storedID: storedID, createFile: true)
         } catch {
             isReadOnly = true
             let fallback = Template.makeDefault(id: storedID ?? getDefault().id)
@@ -103,18 +103,28 @@ final class TemplateManager {
         return copy
     }
 
-    private func loadAndRepair(_ stored: [Template], storedID: UUID?) -> [Template] {
+    private func loadAndRepair(_ stored: [Template], storedID: UUID?, createFile: Bool = false) -> [Template] {
         isReadOnly = false
         let candidates = stored.isEmpty ? [Template.makeDefault(id: storedID ?? UUID())] : stored
         let defaultID = candidates.first(where: { $0.id == storedID })?.id
             ?? candidates.first(where: \.isDefault)?.id
             ?? candidates[0].id
-        let repaired = markDefault(in: candidates, id: defaultID)
-        if repaired != stored {
+        let repaired = markDefault(in: candidates.map { template in
+            var repaired = template
+            repaired.timeSignature = template.timeSignature.normalizedForScore
+            if TemplateInputValidation.bpm(String(template.tempo.bpm)) == nil {
+                repaired.tempo.bpm = min(max(template.tempo.bpm, 40), 240)
+            }
+            if repaired != template {
+                Self.logger.warning("Repaired loaded template in memory \(template.id.uuidString, privacy: .private): meter \(template.timeSignature.numerator)/\(template.timeSignature.denominator) → \(repaired.timeSignature.numerator)/\(repaired.timeSignature.denominator), BPM \(template.tempo.bpm) → \(repaired.tempo.bpm)")
+            }
+            return repaired
+        }, id: defaultID)
+        if createFile {
             do {
                 try write(repaired)
             } catch {
-                Self.logger.error("Could not save repaired templates: \(error.localizedDescription, privacy: .private)")
+                Self.logger.error("Could not create the default template file: \(error.localizedDescription, privacy: .private)")
             }
         }
         publish(repaired, defaultID: defaultID)

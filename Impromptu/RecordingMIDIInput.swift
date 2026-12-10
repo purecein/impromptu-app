@@ -60,6 +60,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
         var start: Start
         let earliestStopHostTime: UInt64
         var capture: RecordingCapture
+        let liveScoreExclusions: [String: RecordingExclusions]?
     }
 
     private struct Waiting {
@@ -119,6 +120,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
     private var submittedLearnID: UUID?
     private var waiting: Waiting?
     private var active: Active?
+    private var liveScoreFeed = LiveScoreFeed()
     private var pendingStops: [Stop] = []
     private var lastStopHostTime: UInt64 = 0
     private var isShuttingDown = false
@@ -347,6 +349,11 @@ final class RecordingMIDIInput: @unchecked Sendable {
         // packets from before the transition, as in a first-note session without clicks.
         if let start = active?.start.hostTime, time >= start {
             active?.capture.append(event, hostTime: time, source: source)
+            if let exclusions = active?.liveScoreExclusions, let origin = active?.capture.startHostTime, time >= origin,
+               let note = LiveScoreFeed.Event(event, elapsedHostTime: time - origin, source: source),
+               exclusions[source]?.notes.contains(note.note) != true {
+                liveScoreFeed.append(note)
+            }
         }
     }
 
@@ -364,6 +371,14 @@ final class RecordingMIDIInput: @unchecked Sendable {
         case .stop(let sessionID):
             guard sessionID == nil || (active?.start.id ?? waiting?.id) == sessionID else { return }
             stop(at: time, publish: publish)
+        }
+    }
+
+    @MainActor
+    func drainLiveScore(id: UUID, into spare: inout LiveScoreFeed) {
+        lock.withLock {
+            guard active?.start.id == id, liveScoreFeed.count > 0 else { return }
+            swap(&liveScoreFeed, &spare)
         }
     }
 
@@ -405,8 +420,10 @@ final class RecordingMIDIInput: @unchecked Sendable {
         let start = Start(id: id, hostTime: time, date: date, template: template,
                           resolvedPreset: resolvedPreset, effectiveTempo: effectiveTempo, metronome: metronome,
                           presetUpdateID: presetUpdateID)
+        liveScoreFeed.reset()
         active = Active(start: start, earliestStopHostTime: time,
-                        capture: RecordingCapture(startHostTime: time, track: track, exclusions: exclusions))
+                        capture: RecordingCapture(startHostTime: time, track: track, exclusions: exclusions),
+                        liveScoreExclusions: template.liveScoreMode != .off ? exclusions : nil)
         publish(.started(start))
     }
 
@@ -438,7 +455,9 @@ final class RecordingMIDIInput: @unchecked Sendable {
             }
         }
         self.waiting = nil
-        active = Active(start: start, earliestStopHostTime: earliestStopHostTime ?? time, capture: capture)
+        liveScoreFeed.reset()
+        active = Active(start: start, earliestStopHostTime: earliestStopHostTime ?? time, capture: capture,
+                        liveScoreExclusions: start.template.liveScoreMode != .off ? waiting.exclusions : nil)
         publish(.started(start))
     }
 

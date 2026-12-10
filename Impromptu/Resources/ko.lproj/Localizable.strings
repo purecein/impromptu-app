@@ -253,3 +253,8 @@
 "studio.selector.manage" = "관리...";
 "menubar.session.title %@" = "Impromptu · %@";
 "menubar.template %@" = "템플릿  %@";
+
+"studio.live_score.mini" = "실시간 악보 · 미니";
+
+"score.window.live_title" = "실시간 악보";
+"score.export.error.not_ready" = "저장된 악보를 렌더링하고 있습니다.";

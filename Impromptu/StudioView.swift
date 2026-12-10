@@ -32,6 +32,13 @@ struct StudioView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             topSection
+            let session = recordingStore.session
+            if let id = recordingStore.activeRecordingID,
+               LiveScoreMiniView.isVisible(mode: session.template.liveScoreMode, state: session.state) {
+                LiveScoreMiniView(bpm: session.effectiveTempo, meter: session.template.timeSignature,
+                                  drain: { recordingStore.drainLiveScore(id: id, into: &$0) })
+                    .id(id)
+            }
             Divider()
             recordingsList
             Divider()

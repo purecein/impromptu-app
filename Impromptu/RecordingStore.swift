@@ -26,6 +26,7 @@ final class RecordingStore: ObservableObject {
     private let saveModeOverride: SettingsStore.SaveMode?
     private var unsavedBPM: [UUID: Int] = [:]
     private let input: RecordingMIDIInput
+    private let liveScoreWindow: LiveScoreWindowController?
     private let resolvePreset: (PresetRef) -> ResolvedSoundFontPreset
     private let applyLivePreset: (ResolvedSoundFontPreset) -> SoundFontPresetLoad
     private var lastResolvedPreset: ResolvedSoundFontPreset?
@@ -60,7 +61,8 @@ final class RecordingStore: ObservableObject {
             SoundFontPresetResolver.resolve($0, fonts: [])
         },
         applyLivePreset: @escaping (ResolvedSoundFontPreset) -> SoundFontPresetLoad = { .loaded($0) },
-        setMetronomeGrid: @escaping (MetronomeGrid?) -> Void = { _ in }
+        setMetronomeGrid: @escaping (MetronomeGrid?) -> Void = { _ in },
+        liveScoreWindow: (any LiveScoreWindowPresenting)? = nil
     ) {
         let initial = templateManager.getDefault()
         let selected = initial.tracks.first.map { resolvePreset($0.preset) }
@@ -77,6 +79,7 @@ final class RecordingStore: ObservableObject {
         self.applyLivePreset = applyLivePreset
         lastResolvedPreset = selected
         self.setMetronomeGrid = setMetronomeGrid
+        self.liveScoreWindow = liveScoreWindow.map(LiveScoreWindowController.init(window:))
         templateSubscription = templateManager.didChange.sink { [weak self] in
             self?.refreshCurrentTemplate()
         }
@@ -187,6 +190,10 @@ final class RecordingStore: ObservableObject {
         input.control(.stop(sessionID: nil), hostTime: hostTime, publish: enqueue)
     }
 
+    func drainLiveScore(id: UUID, into spare: inout LiveScoreFeed) {
+        input.drainLiveScore(id: id, into: &spare)
+    }
+
     nonisolated func receiveMIDI(
         _ event: MIDIEvent, hostTime: UInt64, source: String, play: (MIDIEvent) -> Void = { _ in }
     ) {
@@ -211,6 +218,12 @@ final class RecordingStore: ObservableObject {
         DispatchQueue.main.async { [weak self] in self?.apply(result) }
     }
 
+    private func synchronizeScoreWindow(id: UUID) {
+        liveScoreWindow?.synchronize(id: id, session: session) { [weak self] spare in
+            self?.drainLiveScore(id: id, into: &spare)
+        }
+    }
+
     private func apply(_ result: RecordingMIDIInput.Result) {
         guard !isShuttingDown else { return }
         switch result {
@@ -218,19 +231,24 @@ final class RecordingStore: ObservableObject {
             session.waitForFirstNote(template: template, effectiveTempo: effectiveTempo)
             activeRecordingID = id
             setMetronomeGrid(metronome)
+            synchronizeScoreWindow(id: id)
         case .started(let start):
             session.start(template: start.template, effectiveTempo: start.effectiveTempo,
                           resolvedPreset: input.resolvedPreset(for: start), at: start.date)
             activeRecordingID = start.id
             setMetronomeGrid(start.metronome)
             playRecordingSound(start: true)
+            synchronizeScoreWindow(id: start.id)
         case .templateChanged(let template):
             session.reset(to: template)
         case .tempoChanged(let bpm, let metronome):
             session.updateTempo(bpm)
             if let metronome { setMetronomeGrid(metronome) }
+            if let id = activeRecordingID { synchronizeScoreWindow(id: id) }
         case .cancelledWaiting(let id, let template):
             guard activeRecordingID == id else { return }
+            liveScoreWindow?.finish(id: id, item: nil, sessionBPM: session.effectiveTempo,
+                                    meter: session.template.timeSignature, tracks: [:], origin: 0)
             session.reset(to: template)
             activeRecordingID = nil
             setMetronomeGrid(nil)
@@ -252,7 +270,14 @@ final class RecordingStore: ObservableObject {
 
     private func storeFinishedRecording(_ stop: RecordingMIDIInput.Stop, automatically: Bool) {
         var tracks = stop.capture.finishedTracks(stopHostTime: stop.hostTime)
-        guard !tracks.isEmpty else { return }
+        let bpm = stop.start.effectiveTempo
+        let meter = MIDIFileWriter.normalizedTimeSignature(stop.start.template.timeSignature)
+        let origin = stop.capture.startHostTime
+        guard !tracks.isEmpty else {
+            liveScoreWindow?.finish(id: stop.start.id, item: nil, sessionBPM: bpm,
+                                    meter: meter, tracks: tracks, origin: origin)
+            return
+        }
         if let actualProgram = stop.start.resolvedPreset?.preset.program ?? stop.start.template.tracks.first?.preset.program {
             // The capture seeds its initial PC before a concurrent preset load can report a fallback.
             let program = UInt8(clamping: min(actualProgram, 127))
@@ -273,16 +298,17 @@ final class RecordingStore: ObservableObject {
             date: stop.date,
             state: .unsaved(tracks: tracks, startHostTime: stop.capture.startHostTime),
             fileInfo: fileInfo,
-            timeSignature: MIDIFileWriter.normalizedTimeSignature(stop.start.template.timeSignature)
+            timeSignature: meter
         )
-        let bpm = stop.start.effectiveTempo
         unsavedBPM[item.id] = bpm
         items.insert(item, at: 0)
-        if automatically {
-            save(itemID: item.id, bpm: bpm)
-        } else {
-            retrySave(itemID: item.id)
+        if automatically { save(itemID: item.id, bpm: bpm) }
+        if !isShuttingDown {
+            let finalItem = items.first { $0.id == item.id }
+            liveScoreWindow?.finish(id: stop.start.id, item: finalItem, sessionBPM: bpm,
+                                    meter: meter, tracks: tracks, origin: origin)
         }
+        if !automatically { retrySave(itemID: item.id) }
     }
 
     /// 앱 종료 전에 정지가 확정된 자동 저장 테이크를 동기 저장한다.
@@ -292,6 +318,7 @@ final class RecordingStore: ObservableObject {
         let stopped = input.finishForTermination()
         setMetronomeGrid(nil)
         session.reset(to: currentTemplate)
+        if let id = activeRecordingID { liveScoreWindow?.end(id: id) }
         activeRecordingID = nil
         cancelSave()
         if savesAutomatically {
@@ -328,6 +355,7 @@ final class RecordingStore: ObservableObject {
             items[idx].timeSignature = signature
             items[idx].state = .saved(urls: urls, bpm: bpm, duration: duration)
             unsavedBPM.removeValue(forKey: id)
+            if !isShuttingDown { liveScoreWindow?.saved(item: items[idx]) }
         } catch {
             print("[RecordingStore] 저장 실패: \(error)")
         }

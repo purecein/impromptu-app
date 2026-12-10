@@ -5,68 +5,129 @@ import UniformTypeIdentifiers
 
 // MARK: - ScoreWebViewHolder
 
-/// ScoreView → ScoreWindowContent 간 WKWebView 참조 및 창 참조 공유.
-/// @Published webView는 makeNSView 후 set → PDF 버튼 활성 여부에 반영.
-final class ScoreWebViewHolder: ObservableObject {
-    @Published var webView: WKWebView?
-    /// PDF 저장 패널의 부모 창으로 사용 (NSSavePanel.beginSheetModal)
+/// The view uses the same WKWebView for the score and PDF export.
+@MainActor
+@Observable
+final class ScoreWebViewHolder {
+    weak var webView: WKWebView?
     weak var window: NSWindow?
+    var finalFrameID: UUID?
 }
 
-// MARK: - ScoreWindowManager
+@MainActor
+protocol ScoreWindowControlling: AnyObject {
+    func display(_ content: ScoreWindowContent.Source)
+    func bringForward()
+    func close()
+}
 
-/// 레코딩 항목별로 악보 창을 하나씩 열거나 기존 창을 앞으로 가져옴.
-/// 싱글턴 — 스튜디오 뷰에서 ScoreWindowManager.shared.open(item:) 으로 호출.
-final class ScoreWindowManager {
+@MainActor
+final class ScoreWindowManager: LiveScoreWindowPresenting {
+    typealias WindowFactory = @MainActor (ScoreWindowContent.Source, Bool, @escaping () -> Void) -> any ScoreWindowControlling
+
     static let shared = ScoreWindowManager()
-    private var openWindows: [UUID: NSWindowController] = [:]
+    private let makeWindow: WindowFactory
+    private var openWindows: [UUID: any ScoreWindowControlling] = [:]
+    private var liveWindow: (any ScoreWindowControlling)?
+    private var liveItemID: UUID?
 
-    func refresh(item: RecordingItem) {
-        guard let hosting = openWindows[item.id]?.contentViewController as? NSHostingController<ScoreWindowContent> else {
-            return
-        }
-        hosting.rootView.item = item
+    init(makeWindow: @escaping WindowFactory = { ScoreWindowController(content: $0, isLiveWindow: $1, onClose: $2) }) {
+        self.makeWindow = makeWindow
     }
 
-    /// 항목에 대한 악보 창 열기. 이미 열려 있으면 최신 파일을 표시하고 포커스한다.
+    var isLiveScoreOpen: Bool { liveWindow != nil }
+
+    func showLiveScore(_ frame: LiveScoreWindowFrame) {
+        liveItemID = nil
+        NSApp?.activate()
+        if let liveWindow {
+            liveWindow.display(.live(frame))
+            liveWindow.bringForward()
+        } else {
+            let controller = makeWindow(.live(frame), true) { [weak self] in
+                self?.liveWindow = nil
+                self?.liveItemID = nil
+            }
+            liveWindow = controller
+            controller.bringForward()
+        }
+    }
+
+    func updateLiveScore(_ frame: LiveScoreWindowFrame) {
+        if case .finished(_, _, let item) = frame { liveItemID = item?.id }
+        liveWindow?.display(.live(frame))
+    }
+
+    func hideLiveScore() {
+        liveWindow?.close()
+    }
+
+    func refresh(item: RecordingItem) {
+        openWindows[item.id]?.display(.file(item))
+        if liveItemID == item.id, let frame = LiveScoreWindowController.savedFrame(item) {
+            liveWindow?.display(.live(frame))
+        }
+    }
+
     func open(item: RecordingItem) {
         if let existing = openWindows[item.id] {
-            refresh(item: item)
-            existing.window?.makeKeyAndOrderFront(nil)
-            return
+            existing.display(.file(item))
+            existing.bringForward()
+        } else {
+            let id = item.id
+            let controller = makeWindow(.file(item), false) { [weak self] in
+                self?.openWindows.removeValue(forKey: id)
+            }
+            openWindows[id] = controller
+            controller.bringForward()
         }
+    }
+}
 
-        let holder = ScoreWebViewHolder()
-        let itemID = item.id
+@MainActor
+private final class ScoreWindowController: NSWindowController, NSWindowDelegate, ScoreWindowControlling {
+    private let holder = ScoreWebViewHolder()
+    private let hosting: NSHostingController<ScoreWindowContent>
+    private let onClose: () -> Void
 
-        let content = ScoreWindowContent(item: item, holder: holder) { [weak self] in
-            self?.openWindows[itemID]?.window?.close()
-        }
-        let hosting = NSHostingController(rootView: content)
-
-        let window = NSWindow(contentViewController: hosting)
-        window.title = String(localized: "score.window.title")
-        window.setContentSize(NSSize(width: 820, height: 262))
-        window.minSize       = NSSize(width: 600, height: 262)
-        window.styleMask     = [.titled, .closable, .resizable, .miniaturizable]
-        window.setFrameAutosaveName("ScoreWindow")
-        window.center()
+    init(content: ScoreWindowContent.Source, isLiveWindow: Bool, onClose: @escaping () -> Void) {
+        self.onClose = onClose
+        hosting = NSHostingController(rootView: ScoreWindowContent(source: content, holder: holder))
+        let title = isLiveWindow ? String(localized: "score.window.live_title") : String(localized: "score.window.title")
+        let window = Self.makeWindow(content: hosting, title: title,
+                                     frameName: isLiveWindow ? "LiveScoreWindow" : "ScoreWindow")
 
         holder.window = window
+        super.init(window: window)
+        window.delegate = self
+    }
 
-        let controller = NSWindowController(window: window)
-        openWindows[itemID] = controller
+    required init?(coder: NSCoder) { nil }
 
-        // 창이 X 버튼으로 닫힐 때 딕셔너리에서 제거
-        NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification,
-            object: window,
-            queue: .main
-        ) { [weak self] _ in
-            self?.openWindows.removeValue(forKey: itemID)
-        }
+    func display(_ content: ScoreWindowContent.Source) {
+        let finalFrameID: UUID?
+        if case .live(.finished) = content { finalFrameID = UUID() } else { finalFrameID = nil }
+        holder.finalFrameID = finalFrameID
+        hosting.rootView = ScoreWindowContent(source: content, holder: holder)
+    }
 
-        controller.showWindow(nil)
+    func bringForward() {
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) { onClose() }
+
+    private static func makeWindow(content: NSViewController, title: String, frameName: String) -> NSWindow {
+        let window = NSWindow(contentViewController: content)
+        window.title = title
+        window.setContentSize(NSSize(width: 820, height: 262))
+        window.minSize = NSSize(width: 600, height: 262)
+        window.styleMask = [.titled, .closable, .resizable, .miniaturizable]
+        window.setFrameAutosaveName(frameName)
+        window.center()
+        return window
     }
 }
 
@@ -75,12 +136,27 @@ final class ScoreWindowManager {
 /// 악보 창 내부 SwiftUI 뷰.
 /// 상단: 파일명 + BPM + 악기명 / 중앙: ScoreView / 하단: [PDF 내보내기] [닫기]
 struct ScoreWindowContent: View {
-    var item:     RecordingItem
-    @ObservedObject var holder: ScoreWebViewHolder
-    let onClose:  () -> Void
+    enum Source {
+        case live(LiveScoreWindowFrame)
+        case file(RecordingItem)
+    }
 
-    @State private var isExporting = false
-    @State private var exportError: String?
+    var source: Source
+    let holder: ScoreWebViewHolder
+
+    private var item: RecordingItem? {
+        switch source {
+        case .file(let item), .live(.finished(_, _, let item?)): item
+        default: nil
+        }
+    }
+
+    private var bpm: Int? {
+        switch source {
+        case .live(.playing(_, let bpm)), .live(.finished(_, let bpm, _)): bpm
+        case .file(let item): item.savedBPM
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -99,20 +175,20 @@ struct ScoreWindowContent: View {
     private var headerRow: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.displayName)
+                Text(item?.displayName ?? String(localized: "score.window.live_title"))
                     .font(.system(.body, design: .monospaced))
                     .lineLimit(1)
                 HStack(spacing: 8) {
-                    if let bpm = item.savedBPM {
+                    if let bpm {
                         Text("\(bpm) BPM")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    if !item.fileInfo.instrumentName.isEmpty {
+                    if let name = item?.fileInfo.instrumentName, !name.isEmpty {
                         Text("·")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text(item.fileInfo.instrumentName)
+                        Text(name)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -128,60 +204,88 @@ struct ScoreWindowContent: View {
 
     private var scoreArea: some View {
         Group {
-            if let url = item.savedURLs.first {
-                ScoreView(url: url, onWebViewCreated: { wv in
-                    DispatchQueue.main.async { holder.webView = wv }
-                })
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                Text("score.empty")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            switch source {
+            case .live(.playing(let json, _)), .live(.finished(let json, _, _)):
+                LiveScoreWindowWebView(json: json, finalFrameID: holder.finalFrameID, onWebViewCreated: webViewCreated)
+            case .file(let item):
+                if let url = item.savedURLs.first {
+                    ScoreView(url: url, onWebViewCreated: webViewCreated)
+                } else {
+                    Text("score.empty").foregroundStyle(.secondary)
+                }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func webViewCreated(_ webView: WKWebView) {
+        DispatchQueue.main.async { [weak webView, weak holder] in holder?.webView = webView }
     }
 
     private var footerRow: some View {
         HStack(spacing: 10) {
-            Button {
-                exportPDF()
-            } label: {
-                if isExporting {
-                    Label("score.export.converting", systemImage: "arrow.down.document")
-                } else {
-                    Label("score.export.button", systemImage: "arrow.down.document")
-                }
-            }
-            .buttonStyle(.bordered)
-            .disabled(isExporting || holder.webView == nil)
-
-            if let err = exportError {
-                Text(verbatim: err)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .lineLimit(1)
-            }
+            ScorePDFExportButton(item: item?.isSaved == true ? item : nil, holder: holder,
+                                 savedFrameID: holder.finalFrameID)
+                .id(holder.finalFrameID)
 
             Spacer()
 
-            Button("score.button.close") { onClose() }
+            Button("score.button.close") { holder.window?.close() }
                 .buttonStyle(.bordered)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(Color(nsColor: .controlBackgroundColor))
     }
+}
 
-    // MARK: - PDF Export
+private struct ScorePDFExportButton: View {
+    let item: RecordingItem?
+    let holder: ScoreWebViewHolder
+    let savedFrameID: UUID?
+
+    @State private var isExporting = false
+    @State private var exportError: String?
+
+    var body: some View {
+        Button {
+            exportPDF()
+        } label: {
+            if isExporting {
+                Label("score.export.converting", systemImage: "arrow.down.document")
+            } else {
+                Label("score.export.button", systemImage: "arrow.down.document")
+            }
+        }
+        .buttonStyle(.bordered)
+        .disabled(isExporting || holder.webView == nil || item == nil)
+
+        if let err = exportError {
+            Text(verbatim: err)
+                .font(.caption)
+                .foregroundStyle(.red)
+                .lineLimit(1)
+        }
+    }
 
     private func exportPDF() {
-        guard let webView = holder.webView else { return }
+        guard let webView = holder.webView, let item else { return }
         isExporting = true
         exportError = nil
 
-        // JS에서 SVG 실제 크기를 읽어 PDF rect 결정
+        // Live frames must match the saved take before using the SVG.
+        let requireSavedFrame = savedFrameID.map {
+            """
+            if (document.body.dataset.finalFrame !== '\($0.uuidString)' ||
+                document.querySelector('#err').textContent || !document.querySelector('#score svg')) {
+                return null;
+            }
+            """
+        } ?? ""
+
         webView.evaluateJavaScript("""
             (function(){
+                \(requireSavedFrame)
                 var svg = document.querySelector('#score svg');
                 if (svg) {
                     var w = svg.width.baseVal.value;
@@ -191,6 +295,11 @@ struct ScoreWindowContent: View {
                 return '800,140';
             })()
         """) { [self] result, _ in
+            if savedFrameID != nil, (holder.finalFrameID != savedFrameID || !(result is String)) {
+                isExporting = false
+                exportError = String(localized: "score.export.error.not_ready")
+                return
+            }
             let size: CGSize
             if let str = result as? String {
                 let parts = str.split(separator: ",").compactMap { Double($0) }
@@ -210,7 +319,9 @@ struct ScoreWindowContent: View {
                     self.isExporting = false
                     switch pdfResult {
                     case .success(let data):
-                        self.runSavePanel(data: data)
+                        guard self.holder.window?.isVisible == true,
+                              self.holder.finalFrameID == self.savedFrameID else { return }
+                        self.runSavePanel(data: data, item: item)
                     case .failure(let err):
                         self.exportError = String(format: String(localized: "score.export.error.convert"), err.localizedDescription)
                     }
@@ -219,7 +330,7 @@ struct ScoreWindowContent: View {
         }
     }
 
-    private func runSavePanel(data: Data) {
+    private func runSavePanel(data: Data, item: RecordingItem) {
         let panel            = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.canCreateDirectories = true

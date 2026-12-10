@@ -1,5 +1,15 @@
 import Foundation
 
+extension TimeSignature {
+    var normalizedForScore: TimeSignature {
+        guard numerator > 0, denominator > 0, denominator.nonzeroBitCount == 1,
+              ScoreRenderer.measureTicks(self) > 0 else {
+            return MIDIFileWriter.commonTime
+        }
+        return self
+    }
+}
+
 /// MIDI tick 이벤트 배열을 VexFlow 4 렌더링용 JSON 문자열로 변환하는 네임스페이스.
 ///
 /// 가정:
@@ -57,6 +67,7 @@ enum ScoreRenderer {
 
         struct Measure: Encodable {
             let notes: [NoteSlot]
+            var additionalVoices: [[NoteSlot]]? = nil
         }
 
         struct NoteSlot: Encodable {
@@ -65,6 +76,8 @@ enum ScoreRenderer {
             let dots:        Int
             let isRest:      Bool
             let accidentals: [String?] // nil → 임시표 없음
+            var pending: Bool? = nil
+            var ghost: Bool? = nil
         }
     }
 
@@ -73,19 +86,23 @@ enum ScoreRenderer {
     /// TickedMIDIEvent 배열과 BPM으로 VexFlow JSON 문자열 반환.
     /// 파싱/인코딩 실패 시 빈 measures JSON 반환.
     static func buildJSON(
-        events: [TickedMIDIEvent], bpm: Int, timeSignature: TimeSignature = MIDIFileWriter.commonTime
+        events: [TickedMIDIEvent], bpm: Int, timeSignature input: TimeSignature = MIDIFileWriter.commonTime
     ) -> String {
-        let ticksPerMeasure = UInt32(timeSignature.numerator) * (4 * ppqn / UInt32(timeSignature.denominator))
+        let timeSignature = input.normalizedForScore
+        let ticksPerMeasure = measureTicks(timeSignature)
         let raw      = extractNotes(from: events)
         let chords   = groupChords(from: raw)       // 양자화 이전 화음 묶기
         let qChords  = quantizeGroups(chords)       // 그룹 단위 양자화
         let measures = buildMeasures(from: qChords, ticksPerMeasure: ticksPerMeasure)
 
-        let scoreObj = ScoreJSON(bpm: bpm, timeSignature: timeSignature, measures: measures.map(encodeMeasure))
+        return encode(ScoreJSON(bpm: bpm, timeSignature: timeSignature, measures: measures.map(encodeMeasure)))
+    }
+
+    private static func encode(_ scoreObj: ScoreJSON) -> String {
         let encoder  = JSONEncoder()
         guard let data = try? encoder.encode(scoreObj),
               let str  = String(data: data, encoding: .utf8) else {
-            return "{\"bpm\":\(bpm),\"measures\":[]}"
+            return "{\"bpm\":\(scoreObj.bpm),\"measures\":[]}"
         }
         return str
     }
@@ -138,10 +155,11 @@ enum ScoreRenderer {
     // 정렬된 notes에 대해 sliding window 방식 적용:
     // 마지막 그룹의 start tick 기준으로 ≤chordThresholdTicks 이면 같은 화음.
 
-    private struct RawChordGroup {
+    struct RawChordGroup {
         let start:   UInt32
         let maxDur:  UInt32
         let notes:   [UInt8]
+        var pending = false
     }
 
     private static func groupChords(from notes: [RawNote]) -> [RawChordGroup] {
@@ -187,6 +205,7 @@ enum ScoreRenderer {
         let start: UInt32
         let dur:   UInt32
         let notes: [UInt8]
+        var pending = false
     }
 
     private static func quantizeGroups(_ groups: [RawChordGroup]) -> [QuantizedGroup] {
@@ -195,10 +214,79 @@ enum ScoreRenderer {
                 QuantizedGroup(
                     start: quantizeTick(g.start),
                     dur:   nearestDur(g.maxDur).ticks,
-                    notes: g.notes
+                    notes: g.notes,
+                    pending: g.pending
                 )
             }
             .sorted { $0.start < $1.start }
+    }
+
+    /// Live groups are already formed in elapsed time. Extra voices retain overlaps and
+    /// different onsets that round to the same grid position.
+    static func measureTicks(_ meter: TimeSignature) -> UInt32 {
+        guard let numerator = UInt32(exactly: meter.numerator),
+              let denominator = UInt64(exactly: meter.denominator), denominator > 0 else { return 0 }
+        let ticks = UInt64(numerator) * 4 * UInt64(ppqn) / denominator
+        return UInt32(exactly: ticks) ?? 0
+    }
+
+    static func measureIndex(at tick: UInt32, measureTicks: UInt32) -> Int {
+        Int(quantizeTick(tick) / measureTicks)
+    }
+
+    static func buildLiveJSON(groups: [RawChordGroup], bpm: Int, timeSignature input: TimeSignature,
+                              limit: Int?, afterEvictedMeasure: Int? = nil) -> String {
+        let timeSignature = input.normalizedForScore
+        let ticksPerMeasure = measureTicks(timeSignature)
+        let quantized = quantizeGroups(groups)
+        guard let last = quantized.last else {
+            return encode(ScoreJSON(bpm: bpm, timeSignature: timeSignature,
+                                    measures: [ScoreJSON.Measure(notes: [])]))
+        }
+        let lastMeasure = Int(last.start / ticksPerMeasure)
+        let firstMeasure = max(limit.map { max(0, lastMeasure + 1 - $0) } ?? 0,
+                               min(lastMeasure, (afterEvictedMeasure ?? -1) + 1))
+        let visible = Dictionary(grouping: quantized.drop(while: {
+            Int($0.start / ticksPerMeasure) < firstMeasure
+        }), by: { Int($0.start / ticksPerMeasure) })
+        let measures = (firstMeasure...lastMeasure).map { measure in
+            let start = UInt32(measure) * ticksPerMeasure
+            let end = UInt32(clamping: UInt64(start) + UInt64(ticksPerMeasure))
+            return buildLiveMeasure(visible[measure] ?? [], start: start, end: end)
+        }
+        return encode(ScoreJSON(bpm: bpm, timeSignature: timeSignature, measures: measures))
+    }
+
+    private static func buildLiveMeasure(_ groups: [QuantizedGroup], start: UInt32,
+                                         end: UInt32) -> ScoreJSON.Measure {
+        var voices: [[BeatSlot]] = [[]]
+        var cursors = [start]
+        for group in groups {
+            let voice = cursors.firstIndex { $0 <= group.start } ?? cursors.count
+            if voice == cursors.count {
+                voices.append([])
+                cursors.append(start)
+            }
+            let remaining = end - group.start
+            let proposed = nearestDur(min(group.dur, remaining))
+            let duration = proposed.ticks <= remaining ? proposed : largestFitting(remaining)
+            voices[voice] += makeRests(from: cursors[voice], to: group.start)
+            voices[voice].append(BeatSlot(dur: duration, midiNotes: group.notes, pending: group.pending))
+            cursors[voice] = group.start + duration.ticks
+        }
+        voices[0] += makeRests(from: cursors[0], to: end)
+        var measure = encodeMeasure(voices[0])
+        if voices.count > 1 {
+            // The first voice owns visible rests. Later voices only need padding before notes.
+            measure.additionalVoices = voices.dropFirst().map { voice in
+                encodeMeasure(voice).notes.map { slot in
+                    var slot = slot
+                    if slot.isRest { slot.ghost = true }
+                    return slot
+                }
+            }
+        }
+        return measure
     }
 
     // MARK: - Step 4: Measure splitting + rest filling
@@ -206,6 +294,7 @@ enum ScoreRenderer {
     private struct BeatSlot {
         let dur:       Dur
         let midiNotes: [UInt8]  // 비어 있으면 쉼표
+        var pending = false
     }
 
     private static func buildMeasures(
@@ -214,13 +303,13 @@ enum ScoreRenderer {
         guard !groups.isEmpty else { return [] }
 
         let maxEnd      = groups.map { $0.start + $0.dur }.max() ?? 0
-        let numMeasures = max(1, Int((maxEnd + ticksPerMeasure - 1) / ticksPerMeasure))
+        let numMeasures = max(1, Int((UInt64(maxEnd) + UInt64(ticksPerMeasure) - 1) / UInt64(ticksPerMeasure)))
         var measures: [[BeatSlot]] = []
         var nextGroup = groups.startIndex
 
         for m in 0..<numMeasures {
             let mStart = UInt32(m) * ticksPerMeasure
-            let mEnd   = mStart + ticksPerMeasure
+            let mEnd   = UInt32(clamping: UInt64(mStart) + UInt64(ticksPerMeasure))
 
             var slots:  [BeatSlot] = []
             var cursor: UInt32     = mStart
@@ -311,7 +400,8 @@ enum ScoreRenderer {
                     duration:    slot.dur.base,
                     dots:        slot.dur.dots,
                     isRest:      false,
-                    accidentals: pairs.map(\.acc)
+                    accidentals: pairs.map(\.acc),
+                    pending: slot.pending ? true : nil
                 )
             }
         }

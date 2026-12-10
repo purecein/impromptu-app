@@ -253,3 +253,8 @@
 "studio.selector.manage" = "Manage...";
 "menubar.session.title %@" = "Impromptu · %@";
 "menubar.template %@" = "Template  %@";
+
+"studio.live_score.mini" = "Live Score · Mini";
+
+"score.window.live_title" = "Live Score";
+"score.export.error.not_ready" = "The saved score is still being rendered.";
