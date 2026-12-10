@@ -1,3 +1,5 @@
+import Combine
+import CoreMIDI
 import Foundation
 import os
 import Testing
@@ -1183,6 +1185,380 @@ struct RecordingCaptureTests {
         }
     }
 
+    @Test @MainActor func portsWithTheSameLastWordRecordSeparatelyAndDisableIndependently() async throws {
+        let a = "Dev A Port"
+        let b = "Dev B Port"
+        let sources = CurrentValueSubject<[MIDIInputSource], Never>([.init(id: 1, displayName: a),
+                                                                     .init(id: 2, displayName: b)])
+        try await withStore(mode: .dialog, midiSources: sources.eraseToAnyPublisher()) { store, _, _, settings in
+            let date = Date(timeIntervalSince1970: 1_700_000_000)
+            let noteA = MIDIEvent.noteOn(channel: 0, note: 60, velocity: 80)
+            let noteB = MIDIEvent.noteOn(channel: 0, note: 65, velocity: 80)
+            store.startRecording(hostTime: 100, startedAt: date)
+            store.receiveMIDI(noteA, hostTime: 110, source: a)
+            store.receiveMIDI(noteB, hostTime: 120, source: b)
+            store.stopRecording(hostTime: 130)
+            await drainMainQueue()
+
+            let multi = try #require(store.items.first)
+            guard case .unsaved(let tracks, _) = multi.state else {
+                Issue.record("Expected an unsaved recording")
+                return
+            }
+            #expect(Set(tracks.keys) == [a, b])
+            store.savePending(bpm: 120)
+            let files = try #require(store.items.first).savedURLs
+            #expect(files.count == 2)
+            for (source, note) in [(a, UInt8(60)), (b, 65)] {
+                let file = try #require(files.first { $0.lastPathComponent == "\(multi.displayName)_\(source).mid" })
+                #expect(noteNumbers(try MIDIFileReader.parse(url: file)) == [note, note])
+            }
+
+            settings.setSourceEnabled(false, for: a)
+            #expect(settings.isSourceEnabled(b))
+            store.startRecording(hostTime: 200, startedAt: date)
+            store.receiveMIDI(noteA, hostTime: 210, source: a) { _ in
+                Issue.record("A disabled port reached live playback")
+            }
+            store.receiveMIDI(noteB, hostTime: 220, source: b)
+            store.stopRecording(hostTime: 230)
+            await drainMainQueue()
+            store.savePending(bpm: 120)
+            let single = try #require(store.items.first)
+            let file = try #require(single.savedURLs.first)
+            #expect(single.savedURLs.count == 1)
+            #expect(file.lastPathComponent == "\(single.displayName).mid")
+            #expect(noteNumbers(try MIDIFileReader.parse(url: file)) == [65, 65])
+        }
+    }
+
+    @Test @MainActor func legacyPortSettingsResolveBeforeInputAndOverridesPersistIndependently() async throws {
+        let a = "Dev A Port"
+        let b = "Dev B Port"
+        let sources = CurrentValueSubject<[MIDIInputSource], Never>([.init(id: 1, displayName: a)])
+        let legacy = SettingsStore.DeviceTriggers(
+            start: .init(kind: .cc, number: 20), stop: .init(kind: .cc, number: 21), bpmKnobCC: 24
+        )
+        let disabledData = try JSONEncoder().encode(["Port"])
+        let triggersData = try JSONEncoder().encode(["Port": legacy])
+        try await withStore(mode: .auto, midiSources: sources.eraseToAnyPublisher(), configureDefaults: {
+            $0.set(disabledData, forKey: "settings.disabledSources")
+            $0.set(triggersData, forKey: "settings.deviceTriggers")
+        }) { store, _, _, settings in
+            sources.send([.init(id: 1, displayName: a), .init(id: 2, displayName: b)])
+            let start = MIDIEvent.controlChange(channel: 0, controller: 20, value: 127)
+            let stop = MIDIEvent.controlChange(channel: 0, controller: 21, value: 127)
+            let knob = MIDIEvent.controlChange(channel: 0, controller: 24, value: 3)
+            for source in [a, b] {
+                #expect(!settings.isSourceEnabled(source))
+                #expect(settings.triggers(for: source) == legacy)
+                store.receiveMIDI(start, hostTime: 100, source: source) { _ in
+                    Issue.record("A port disabled by the legacy key reached live playback")
+                }
+            }
+            await drainMainQueue()
+            #expect(store.session.state == .idle)
+
+            settings.setSourceEnabled(true, for: a)
+            store.receiveMIDI(knob, hostTime: 110, source: b)
+            store.receiveMIDI(knob, hostTime: 120, source: a)
+            await drainMainQueue()
+            #expect(store.session.effectiveTempo == 123)
+            store.receiveMIDI(start, hostTime: 130, source: a)
+            store.receiveMIDI(stop, hostTime: 140, source: b)
+            await drainMainQueue()
+            #expect(store.session.state == .recording)
+            store.receiveMIDI(stop, hostTime: 150, source: a)
+            await drainMainQueue()
+            #expect(store.session.state == .idle)
+            #expect(store.items.isEmpty)
+
+            settings.clearTrigger(source: a, role: .start)
+            settings.clearTrigger(source: a, role: .stop)
+            settings.clearTrigger(source: a, role: .bpmKnob)
+            #expect(settings.triggers(for: a) == nil)
+            #expect(settings.triggers(for: b) == legacy)
+            store.receiveMIDI(start, hostTime: 160, source: a)
+            await drainMainQueue()
+            #expect(store.session.state == .idle)
+
+            settings.startLearning(source: a, role: .bpmKnob)
+            store.receiveMIDI(knob, hostTime: 170, source: b)
+            await drainMainQueue()
+            #expect(settings.isLearning(source: a, role: .bpmKnob))
+            store.receiveMIDI(.controlChange(channel: 0, controller: 25, value: 0), hostTime: 180, source: a)
+            await drainMainQueue()
+            #expect(settings.learningTarget == nil)
+            #expect(settings.triggers(for: a) == .init(bpmKnobCC: 25))
+            #expect(settings.triggers(for: b) == legacy)
+            #expect(!settings.isSourceEnabled(b))
+        }
+    }
+
+    @Test @MainActor func reloadKeepsLegacyKeysAndAnExplicitlyClearedPortMapping() throws {
+        let name = "net.ceinfactory.app.impromptu.port-tests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let legacy = SettingsStore.DeviceTriggers(start: .init(kind: .note, number: 60))
+        let disabledData = try JSONEncoder().encode(["Port"])
+        let triggersData = try JSONEncoder().encode(["Port": legacy])
+        defaults.set(disabledData, forKey: "settings.disabledSources")
+        defaults.set(triggersData, forKey: "settings.deviceTriggers")
+        let settings = SettingsStore(defaults: defaults)
+        // A literal port named "Port" must not overwrite its siblings' legacy key.
+        settings.setSourceEnabled(true, for: "Port")
+        settings.setSourceEnabled(false, for: "Dev C MIDI")
+        settings.clearTrigger(source: "Port", role: .start)
+        settings.startLearning(source: "Dev A Port", role: .bpmKnob)
+        settings.learnTrigger(.init(kind: .cc, number: 25), for: try #require(settings.learningTarget))
+        let loaded = SettingsStore(defaults: defaults)
+        #expect(loaded.isSourceEnabled("Port"))
+        #expect(!loaded.isSourceEnabled("Dev B Port"))
+        #expect(!loaded.isSourceEnabled("Dev C MIDI"))
+        #expect(loaded.triggers(for: "Port") == nil)
+        #expect(loaded.triggers(for: "Dev A Port") == .init(start: legacy.start, bpmKnobCC: 25))
+        #expect(loaded.triggers(for: "Dev B Port") == legacy)
+        #expect(defaults.data(forKey: "settings.disabledSources") == disabledData)
+        #expect(defaults.data(forKey: "settings.deviceTriggers") == triggersData)
+    }
+
+    @Test @MainActor func unsafePortSuffixesStayInSaveDirectoryAndKeepBothFiles() async throws {
+        try await withStore(mode: .auto) { store, _, directory, _ in
+            store.startRecording(hostTime: 100)
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 80), hostTime: 110, source: "Dev/A: Port")
+            store.receiveMIDI(.noteOn(channel: 0, note: 65, velocity: 80), hostTime: 120, source: "Dev:A/ Port")
+            store.stopRecording(hostTime: 130)
+            await drainMainQueue()
+
+            let item = try #require(store.items.first)
+            #expect(Set(item.savedURLs.map(\.lastPathComponent)) == [
+                "\(item.displayName)_Dev-A- Port.mid", "\(item.displayName)_Dev-A- Port_2.mid"
+            ])
+            for (url, note) in zip(item.savedURLs, [UInt8(60), 65]) {
+                #expect(url.deletingLastPathComponent().path == directory.path)
+                #expect(noteNumbers(try MIDIFileReader.parse(url: url)) == [note, note])
+            }
+        }
+    }
+
+    @Test func packetAndConcurrentRoutingSwapKeepBothStopDecisions() throws {
+        var template = Template.makeDefault()
+        template.recordingStartMode = .immediate
+        let input = RecordingMIDIInput(template: template, resolvedPreset: nil, now: { Date() })
+        let stop = SettingsStore.TriggerEvent(kind: .cc, number: 21)
+        let old = RecordingMIDIInput.Routing(endpointNames: [1: "Old"], triggers: [
+            "Old": .init(start: .init(kind: .cc, number: 20), stop: stop)
+        ])
+        let new = RecordingMIDIInput.Routing(endpointNames: [1: "New"], triggers: [
+            "New": .init(start: .init(kind: .cc, number: 22), stop: stop)
+        ])
+        input.updateRouting(old)
+
+        let insidePacket = DispatchSemaphore(value: 0)
+        let resumePacket = DispatchSemaphore(value: 0)
+        let packetDone = DispatchSemaphore(value: 0)
+        let swapping = DispatchSemaphore(value: 0)
+        let swapped = DispatchSemaphore(value: 0)
+        let stopped = OSAllocatedUnfairLock(initialState: [UUID]())
+        let publish: @Sendable (RecordingMIDIInput.Result) -> Void = { result in
+            if case .stopped(let id, _) = result { stopped.withLock { $0.append(id) } }
+        }
+        DispatchQueue.global().async {
+            input.receive(from: 1, events: { deliver in
+                deliver(.controlChange(channel: 0, controller: 20, value: 127), 100)
+                deliver(.noteOn(channel: 0, note: 60, velocity: 80), 110)
+                insidePacket.signal()
+                _ = resumePacket.wait(timeout: .now() + 5)
+                deliver(.controlChange(channel: 0, controller: 21, value: 127), 120)
+            }, play: { _ in }, publish: publish)
+            packetDone.signal()
+        }
+        #expect(insidePacket.wait(timeout: .now() + 5) == .success)
+        DispatchQueue.global().async {
+            swapping.signal()
+            input.updateRouting(new)
+            swapped.signal()
+        }
+        #expect(swapping.wait(timeout: .now() + 5) == .success)
+        let earlySwap = swapped.wait(timeout: .now() + .milliseconds(30))
+        #expect(earlySwap == .timedOut)
+        resumePacket.signal()
+        #expect(packetDone.wait(timeout: .now() + 5) == .success)
+        if earlySwap == .timedOut {
+            #expect(swapped.wait(timeout: .now() + 5) == .success)
+        }
+
+        input.receive(from: 1, events: { deliver in
+            deliver(.controlChange(channel: 0, controller: 22, value: 127), 200)
+            deliver(.noteOn(channel: 0, note: 65, velocity: 80), 210)
+            deliver(.controlChange(channel: 0, controller: 21, value: 127), 220)
+        }, play: { _ in }, publish: publish)
+        let ids = stopped.withLock { $0 }
+        #expect(ids.count == 2)
+        let oldTake = try #require(ids.first.flatMap { input.takeStoppedRecording(id: $0) })
+        let newTake = try #require(ids.dropFirst().first.flatMap { input.takeStoppedRecording(id: $0) })
+        #expect(Set(oldTake.capture.finishedTracks(stopHostTime: 120).keys) == ["Old"])
+        #expect(Set(newTake.capture.finishedTracks(stopHostTime: 220).keys) == ["New"])
+    }
+
+    @Test(arguments: [RecordingStartMode.immediate, .firstNote])
+    @MainActor func renamedEndpointKeepsTakeKeyThroughNoteOffAndStop(mode: RecordingStartMode) async throws {
+        let old = "Device Before"
+        let renamed = "Device After"
+        let renamedAgain = "Device Final"
+        let sources = CurrentValueSubject<[MIDIInputSource], Never>([.init(id: 1, displayName: old)])
+        let mapping = SettingsStore.DeviceTriggers(stop: .init(kind: .cc, number: 21))
+        let legacy = try JSONEncoder().encode(["Before": mapping])
+        try await withStore(mode: .dialog, midiSources: sources.eraseToAnyPublisher(), configureDefaults: {
+            $0.set(legacy, forKey: "settings.deviceTriggers")
+        }) { store, manager, _, settings in
+            var template = manager.getDefault()
+            template.recordingStartMode = mode
+            try manager.save(template)
+            store.startRecording(hostTime: 100)
+            if mode == .firstNote {
+                store.receiveMIDI(from: 1, events: { $0(.controlChange(channel: 0, controller: 64, value: 127), 105) })
+                sources.send([.init(id: 1, displayName: renamed)])
+            }
+            store.receiveMIDI(from: 1, events: { $0(.noteOn(channel: 0, note: 60, velocity: 80), 110) })
+            sources.send([.init(id: 1, displayName: renamedAgain)])
+            settings.setSourceEnabled(false, for: renamedAgain)
+            store.receiveMIDI(from: 1, events: { deliver in
+                deliver(.noteOn(channel: 0, note: 65, velocity: 80), 111)
+                deliver(.noteOff(channel: 0, note: 65), 112)
+            }, play: { _ in Issue.record("The disabled renamed port reached live playback") })
+            settings.setSourceEnabled(true, for: renamedAgain)
+            store.receiveMIDI(from: 1, events: { deliver in
+                deliver(.noteOff(channel: 0, note: 60), 120)
+                deliver(.controlChange(channel: 0, controller: 21, value: 127), 130)
+            })
+            await drainMainQueue()
+
+            let item = try #require(store.items.first)
+            guard case .unsaved(let tracks, _) = item.state else {
+                Issue.record("Expected an unsaved recording")
+                return
+            }
+            #expect(Set(tracks.keys) == [old])
+            let events = try #require(tracks[old])
+            let noteOffTimes = events.compactMap { event -> UInt64? in
+                guard case .noteOff = event.event else { return nil }
+                return event.hostTime
+            }
+            #expect(noteOffTimes == [120])
+            store.savePending(bpm: 120)
+            let urls = try #require(store.items.first).savedURLs
+            #expect(urls.count == 1)
+            let parsed = try MIDIFileReader.parse(url: try #require(urls.first))
+            #expect(noteNumbers(parsed) == [60, 60])
+            #expect(controllerNumbers(parsed) == (mode == .firstNote ? [64] : []))
+        }
+    }
+
+    @Test(arguments: [RecordingStartMode.immediate, .firstNote], [false, true])
+    @MainActor func eitherTakeNameCanDisableRenamedEndpoint(mode: RecordingStartMode, disablePinned: Bool) async throws {
+        let pinned = "Device Before"
+        let current = "Device After"
+        let sources = CurrentValueSubject<[MIDIInputSource], Never>([.init(id: 1, displayName: pinned)])
+        try await withStore(mode: .auto, midiSources: sources.eraseToAnyPublisher()) { store, manager, _, settings in
+            var template = manager.getDefault()
+            template.recordingStartMode = mode
+            try manager.save(template)
+            store.startRecording(hostTime: 100)
+            sources.send([.init(id: 1, displayName: current)])
+            settings.setSourceEnabled(false, for: disablePinned ? pinned : current)
+            #expect(settings.isSourceEnabled(pinned) == !disablePinned)
+            #expect(settings.isSourceEnabled(current) == disablePinned)
+            store.receiveMIDI(from: 1, events: { deliver in
+                deliver(.controlChange(channel: 0, controller: 64, value: 127), 111)
+                deliver(.noteOn(channel: 0, note: 65, velocity: 80), 112)
+            }, play: { _ in Issue.record("A disabled take source reached live playback") })
+            await drainMainQueue()
+            #expect(store.session.state == (mode == .firstNote ? .waitingForFirstNote : .recording))
+
+            settings.setSourceEnabled(true, for: disablePinned ? pinned : current)
+            store.receiveMIDI(from: 1, events: { $0(.noteOn(channel: 0, note: 60, velocity: 80), 120) })
+            store.stopRecording(hostTime: 130)
+            await drainMainQueue()
+            let urls = try #require(store.items.first).savedURLs
+            #expect(urls.count == 1)
+            let parsed = try MIDIFileReader.parse(url: try #require(urls.first))
+            #expect(noteNumbers(parsed) == [60, 60])
+            #expect(controllerNumbers(parsed).isEmpty)
+        }
+    }
+
+    @Test @MainActor func renamedEndpointUsesCurrentTransportAndKnobInSameTake() async throws {
+        let pinned = "Device Before"
+        let current = "Device After"
+        let sources = CurrentValueSubject<[MIDIInputSource], Never>([.init(id: 1, displayName: pinned)])
+        let currentMapping = SettingsStore.DeviceTriggers(
+            start: .init(kind: .note, number: 40), stop: .init(kind: .cc, number: 21), bpmKnobCC: 24
+        )
+        let legacy = try JSONEncoder().encode(["Before": .init(bpmKnobCC: 21), "After": currentMapping])
+        try await withStore(mode: .auto, midiSources: sources.eraseToAnyPublisher(), configureDefaults: {
+            $0.set(legacy, forKey: "settings.deviceTriggers")
+        }) { store, manager, _, _ in
+            var template = manager.getDefault()
+            template.recordingStartMode = .firstNote
+            template.metronomeEnabled = false
+            try manager.save(template)
+            store.startRecording(hostTime: 100)
+            // This previously buffered CC becomes a knob after the rename.
+            store.receiveMIDI(from: 1, events: { $0(.controlChange(channel: 0, controller: 24, value: 90), 105) })
+            sources.send([.init(id: 1, displayName: current)])
+            store.receiveMIDI(from: 1, events: { deliver in
+                deliver(.noteOn(channel: 0, note: 40, velocity: 80), 110)
+                deliver(.controlChange(channel: 0, controller: 24, value: 3), 115)
+            })
+            await drainMainQueue()
+            #expect(store.session.state == .waitingForFirstNote)
+            #expect(store.session.effectiveTempo == template.tempo.bpm + 3)
+
+            store.receiveMIDI(from: 1, events: { deliver in
+                deliver(.noteOn(channel: 0, note: 60, velocity: 80), 120)
+                deliver(.controlChange(channel: 0, controller: 24, value: 3), 125)
+                deliver(.controlChange(channel: 0, controller: 21, value: 127), 130)
+            })
+            await drainMainQueue()
+            #expect(store.session.state == .idle)
+            let parsed = try MIDIFileReader.parse(url: try #require(store.items.first?.savedURLs.first))
+            #expect(noteNumbers(parsed) == [60, 60])
+            #expect(controllerNumbers(parsed).isEmpty)
+        }
+    }
+
+    @Test @MainActor func boundedKoreanNamesAndEmptyFallbackKeepAllNumberedFiles() async throws {
+        try await withStore(mode: .dialog) { _, _, directory, _ in
+            let korean = String(repeating: "한글", count: 200)
+            let sources = ["", "Port", korean + "A", korean + "B"]
+            let notes: [UInt8] = [60, 61, 62, 63]
+            let tracks = Dictionary(uniqueKeysWithValues: zip(sources, notes.map { note in
+                [TimedMIDIEvent(event: .noteOn(channel: 0, note: note, velocity: 80), hostTime: 100),
+                 TimedMIDIEvent(event: .noteOff(channel: 0, note: note), hostTime: 200)]
+            }))
+            let date = Date(timeIntervalSince1970: 1_700_000_000)
+            let first = try MIDIFileWriter.save(tracks: tracks, startHostTime: 100, bpm: 120, date: date,
+                                                directory: directory)
+            let second = try MIDIFileWriter.save(tracks: tracks, startHostTime: 100, bpm: 120, date: date,
+                                                 directory: directory)
+            let names = (first + second).map(\.lastPathComponent)
+            #expect(Set(names).count == 8)
+            #expect(names.allSatisfy { $0.utf8.count <= 200 && $0.decomposedStringWithCanonicalMapping.utf8.count <= 200 })
+            #expect(names.contains { $0.hasSuffix("_Port.mid") })
+            for number in 2...4 {
+                #expect(names.contains { $0.hasSuffix("_Port_\(number).mid") })
+                #expect(names.contains { $0.contains("한글") && $0.hasSuffix("_\(number).mid") })
+            }
+            for urls in [first, second] {
+                #expect(urls.count == notes.count)
+                for (url, note) in zip(urls, notes) {
+                    #expect(noteNumbers(try MIDIFileReader.parse(url: url)) == [note, note])
+                }
+            }
+        }
+    }
+
     @Test @MainActor func replacingLearnRoleIgnoresInputFromThePreviousRequest() async throws {
         try await withStore(mode: .dialog) { store, _, _, settings in
             settings.startLearning(source: "A", role: .start)
@@ -1191,12 +1567,12 @@ struct RecordingCaptureTests {
             await drainMainQueue()
 
             #expect(settings.learningTarget?.role == .stop)
-            #expect(settings.deviceTriggers["A"] == nil)
+            #expect(settings.triggers(for: "A") == nil)
             store.receiveMIDI(.controlChange(channel: 2, controller: 21, value: 127), hostTime: 110, source: "A")
             await drainMainQueue()
             #expect(settings.learningTarget == nil)
-            #expect(settings.deviceTriggers["A"]?.start == nil)
-            #expect(settings.deviceTriggers["A"]?.stop == .init(kind: .cc, number: 21))
+            #expect(settings.triggers(for: "A")?.start == nil)
+            #expect(settings.triggers(for: "A")?.stop == .init(kind: .cc, number: 21))
         }
     }
 
@@ -1225,14 +1601,14 @@ struct RecordingCaptureTests {
             settings.startLearning(source: "A", role: .start)
             store.receiveMIDI(start, hostTime: 90, source: "A")
             await drainMainQueue()
-            #expect(settings.deviceTriggers["A"]?.start == .init(kind: .cc, number: 20))
+            #expect(settings.triggers(for: "A")?.start == .init(kind: .cc, number: 20))
 
             settings.startLearning(source: "A", role: .stop)
             store.receiveMIDI(start, hostTime: 100, source: "A")
             settings.cancelLearning()
             await drainMainQueue()
             #expect(store.session.state == .idle)
-            #expect(settings.deviceTriggers["A"]?.stop == nil)
+            #expect(settings.triggers(for: "A")?.stop == nil)
 
             store.receiveMIDI(start, hostTime: 110, source: "A")
             settings.startLearning(source: "A", role: .stop)
@@ -1246,7 +1622,7 @@ struct RecordingCaptureTests {
                 Issue.record("Expected an unsaved recording")
                 return
             }
-            #expect(settings.deviceTriggers["A"]?.stop == nil)
+            #expect(settings.triggers(for: "A")?.stop == nil)
             #expect(noteNumbers(try parse(try #require(tracks["A"]), start: startTime)) == [60, 60])
         }
     }
@@ -1277,10 +1653,10 @@ struct RecordingCaptureTests {
         settings.startLearning(source: "A", role: .bpmKnob)
         settings.learnTrigger(.init(kind: .cc, number: 24), for: try #require(settings.learningTarget))
         let loaded = SettingsStore(defaults: defaults)
-        #expect(loaded.deviceTriggers["A"] == .init(start: start, bpmKnobCC: 24))
+        #expect(loaded.triggers(for: "A") == .init(start: start, bpmKnobCC: 24))
 
         loaded.clearTrigger(source: "A", role: .bpmKnob)
-        #expect(SettingsStore(defaults: defaults).deviceTriggers["A"] == .init(start: start))
+        #expect(SettingsStore(defaults: defaults).triggers(for: "A") == .init(start: start))
     }
 
     @Test @MainActor func learnsOnlyCCForKnobWithRequestIdentityAndUpdatesRouting() async throws {
@@ -1291,24 +1667,26 @@ struct RecordingCaptureTests {
             store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 7), hostTime: 110, source: "B")
             await drainMainQueue()
             #expect(settings.learningTarget?.id == old.id)
-            #expect(settings.deviceTriggers.isEmpty)
+            #expect(settings.triggers(for: "A") == nil)
+            #expect(settings.triggers(for: "B") == nil)
 
             store.receiveMIDI(.controlChange(channel: 0, controller: 23, value: 7), hostTime: 120, source: "A")
             settings.startLearning(source: "A", role: .bpmKnob)
             await drainMainQueue()
             #expect(settings.isLearning(source: "A", role: .bpmKnob))
-            #expect(settings.deviceTriggers.isEmpty)
+            #expect(settings.triggers(for: "A") == nil)
+            #expect(settings.triggers(for: "B") == nil)
 
             store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 0), hostTime: 130, source: "A")
             await drainMainQueue()
             #expect(settings.learningTarget == nil)
-            #expect(settings.deviceTriggers["A"]?.bpmKnobCC == 24)
+            #expect(settings.triggers(for: "A")?.bpmKnobCC == 24)
 
             store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 7), hostTime: 140, source: "A")
             await drainMainQueue()
             #expect(store.session.effectiveTempo == 127)
             settings.clearTrigger(source: "A", role: .bpmKnob)
-            #expect(settings.deviceTriggers["A"] == nil)
+            #expect(settings.triggers(for: "A") == nil)
             store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 7), hostTime: 150, source: "A")
             await drainMainQueue()
             #expect(store.session.effectiveTempo == 127)
@@ -1506,6 +1884,8 @@ struct RecordingCaptureTests {
     private func withStore(
         mode: SettingsStore.SaveMode,
         now: @escaping @Sendable () -> Date = { Date() },
+        midiSources: AnyPublisher<[MIDIInputSource], Never>? = nil,
+        configureDefaults: (UserDefaults) -> Void = { _ in },
         applyLivePreset: @escaping (PresetRef) -> Void = { _ in },
         setMetronomeGrid: @escaping (MetronomeGrid?) -> Void = { _ in },
         _ body: (RecordingStore, TemplateManager, URL, SettingsStore) async throws -> Void
@@ -1517,11 +1897,12 @@ struct RecordingCaptureTests {
             defaults.removePersistentDomain(forName: name)
             try? FileManager.default.removeItem(at: root)
         }
+        configureDefaults(defaults)
         let manager = TemplateManager(storageDirectory: root.appendingPathComponent("Templates"), userDefaults: defaults)
         let directory = root.appendingPathComponent("Recordings")
         let settings = SettingsStore(defaults: defaults)
         settings.playRecordingSound = false
-        let store = RecordingStore(templateManager: manager, settings: settings, saveDirectory: directory,
+        let store = RecordingStore(templateManager: manager, settings: settings, midiSources: midiSources, saveDirectory: directory,
                                    saveMode: mode, now: now, applyLivePreset: {
                                        applyLivePreset($0.requested)
                                        return .loaded($0)

@@ -1,12 +1,14 @@
 import Foundation
+import Combine
 
 /// 앱 전역 설정 — UserDefaults 영구 저장.
 final class SettingsStore: ObservableObject {
 
     // MARK: - MIDI
 
-    /// 체크 해제된 (비활성화된) 소스 이름
-    @Published var disabledSources: Set<String> = []
+    private var legacyDisabledSources: Set<String> = []
+    @Published private var portEnabledOverrides: [String: Bool] = [:]
+    let midiRoutingDidChange = PassthroughSubject<Void, Never>()
 
     /// 레코딩 시작/종료 시 효과음 재생 여부 (기본값: 켜짐)
     @Published var playRecordingSound: Bool = true
@@ -16,8 +18,8 @@ final class SettingsStore: ObservableObject {
     /// BPM 다이얼로그 기본값 + 자동 저장 시 사용되는 BPM (20–300)
     @Published var defaultBPM: Int = 120
 
-    /// 장치별 시작·종료 트리거와 BPM 노브
-    @Published private(set) var deviceTriggers: [String: DeviceTriggers] = [:]
+    private var legacyDeviceTriggers: [String: DeviceTriggers] = [:]
+    @Published private var portDeviceTriggers: [String: DeviceTriggers] = [:]
 
     /// MIDI Learn 진행 중인 대상 (nil = 미진행)
     @Published private(set) var learningTarget: LearningTarget? = nil
@@ -89,6 +91,8 @@ final class SettingsStore: ObservableObject {
     private enum Keys {
         static let disabledSources    = "settings.disabledSources"
         static let deviceTriggers     = "settings.deviceTriggers"
+        static let portEnabledOverrides = "settings.portEnabledOverrides"
+        static let portDeviceTriggers   = "settings.portDeviceTriggers"
         static let outputDeviceUID    = "settings.outputDeviceUID"
         static let metronomeVolume    = "settings.metronomeVolume"
         static let saveMode           = "settings.saveMode"
@@ -108,29 +112,36 @@ final class SettingsStore: ObservableObject {
         load()
     }
 
-    // MARK: - Trigger API (AppServices에서 호출)
+    // MARK: - Port settings
 
-    /// 이벤트가 해당 소스의 레코딩 시작 트리거인지 판별
-    func isStartTrigger(_ event: MIDIEvent, source: String) -> Bool {
-        guard let t = deviceTriggers[source]?.start else { return false }
-        return matches(t, event: event)
+    func isSourceEnabled(_ source: String) -> Bool {
+        portEnabledOverrides[source] ?? !legacyDisabledSources.contains(MIDIManager.normalizedName(source))
     }
 
-    /// 이벤트가 해당 소스의 레코딩 종료 트리거인지 판별
-    func isStopTrigger(_ event: MIDIEvent, source: String) -> Bool {
-        guard let t = deviceTriggers[source]?.stop else { return false }
-        return matches(t, event: event)
+    @MainActor
+    func setSourceEnabled(_ enabled: Bool, for source: String) {
+        portEnabledOverrides[source] = enabled
+        midiRoutingDidChange.send()
+        persist()
     }
 
-    private func matches(_ t: TriggerEvent, event: MIDIEvent) -> Bool {
-        switch event {
-        case .noteOn(_, let note, let vel) where vel > 0:
-            return t.kind == .note && t.number == note
-        case .controlChange(_, let cc, let val) where val > 0:
-            return t.kind == .cc && t.number == cc
-        default:
-            return false
+    func triggers(for source: String) -> DeviceTriggers? {
+        let mapping = portDeviceTriggers[source] ?? legacyDeviceTriggers[MIDIManager.normalizedName(source)]
+        return mapping == DeviceTriggers() ? nil : mapping
+    }
+
+    @MainActor
+    func resolvedMIDIRouting(for connectedSources: [String]) -> (
+        disabledSources: Set<String>, triggers: [String: DeviceTriggers]
+    ) {
+        let sources = Set(connectedSources).union(portEnabledOverrides.keys).union(portDeviceTriggers.keys)
+        var disabledSources: Set<String> = []
+        var triggers: [String: DeviceTriggers] = [:]
+        for source in sources {
+            if !isSourceEnabled(source) { disabledSources.insert(source) }
+            triggers[source] = self.triggers(for: source)
         }
+        return (disabledSources, triggers)
     }
 
     // MARK: - MIDI Learn API
@@ -139,18 +150,24 @@ final class SettingsStore: ObservableObject {
         learningTarget?.sourceName == source && learningTarget?.role == role
     }
 
+    @MainActor
     func startLearning(source: String, role: LearningTarget.Role) {
         learningTarget = LearningTarget(sourceName: source, role: role)
+        midiRoutingDidChange.send()
     }
 
-    func cancelLearning() { learningTarget = nil }
+    @MainActor
+    func cancelLearning() {
+        learningTarget = nil
+        midiRoutingDidChange.send()
+    }
 
     /// Apply only to the request that was active when the callback classified the input.
     @MainActor
     func learnTrigger(_ trigger: TriggerEvent, for target: LearningTarget) {
         guard learningTarget?.id == target.id else { return }
         let source = target.sourceName
-        var triggers = deviceTriggers[source] ?? DeviceTriggers()
+        var triggers = self.triggers(for: source) ?? DeviceTriggers()
         switch target.role {
         case .start: triggers.start = trigger
         case .stop:  triggers.stop  = trigger
@@ -158,23 +175,23 @@ final class SettingsStore: ObservableObject {
             guard trigger.kind == .cc else { return }
             triggers.bpmKnobCC = trigger.number
         }
-        deviceTriggers[source] = triggers
+        portDeviceTriggers[source] = triggers
         learningTarget = nil
+        midiRoutingDidChange.send()
         persist()
     }
 
+    @MainActor
     func clearTrigger(source: String, role: LearningTarget.Role) {
-        var triggers = deviceTriggers[source] ?? DeviceTriggers()
+        var triggers = self.triggers(for: source) ?? DeviceTriggers()
         switch role {
         case .start: triggers.start = nil
         case .stop:  triggers.stop  = nil
         case .bpmKnob: triggers.bpmKnobCC = nil
         }
-        if triggers == DeviceTriggers() {
-            deviceTriggers.removeValue(forKey: source)
-        } else {
-            deviceTriggers[source] = triggers
-        }
+        // An empty mapping is an explicit override that suppresses the inherited mapping.
+        portDeviceTriggers[source] = triggers
+        midiRoutingDidChange.send()
         persist()
     }
 
@@ -189,11 +206,11 @@ final class SettingsStore: ObservableObject {
     }
 
     func persist() {
-        if let data = try? JSONEncoder().encode(Array(disabledSources)) {
-            defaults.set(data, forKey: Keys.disabledSources)
+        if let data = try? JSONEncoder().encode(portEnabledOverrides) {
+            defaults.set(data, forKey: Keys.portEnabledOverrides)
         }
-        if let data = try? JSONEncoder().encode(deviceTriggers) {
-            defaults.set(data, forKey: Keys.deviceTriggers)
+        if let data = try? JSONEncoder().encode(portDeviceTriggers) {
+            defaults.set(data, forKey: Keys.portDeviceTriggers)
         }
         defaults.set(outputDeviceUID,    forKey: Keys.outputDeviceUID)
         defaults.set(saveMode.rawValue,  forKey: Keys.saveMode)
@@ -205,17 +222,26 @@ final class SettingsStore: ObservableObject {
     private func load() {
         if let data = defaults.data(forKey: Keys.disabledSources),
            let arr  = try? JSONDecoder().decode([String].self, from: data) {
-            disabledSources = Set(arr)
+            legacyDisabledSources = Set(arr)
         }
 
         // 신규 장치별 트리거
         if let data = defaults.data(forKey: Keys.deviceTriggers),
            let dict = try? JSONDecoder().decode([String: DeviceTriggers].self, from: data) {
-            deviceTriggers = dict
+            legacyDeviceTriggers = dict
+        }
+
+        if let data = defaults.data(forKey: Keys.portEnabledOverrides),
+           let overrides = try? JSONDecoder().decode([String: Bool].self, from: data) {
+            portEnabledOverrides = overrides
+        }
+        if let data = defaults.data(forKey: Keys.portDeviceTriggers),
+           let overrides = try? JSONDecoder().decode([String: DeviceTriggers].self, from: data) {
+            portDeviceTriggers = overrides
         }
 
         // 구 단일 트리거 마이그레이션 — 장치 매핑 불가이므로 조용히 삭제
-        if deviceTriggers.isEmpty,
+        if legacyDeviceTriggers.isEmpty,
            defaults.object(forKey: Keys.legacyTrigger) != nil {
             defaults.removeObject(forKey: Keys.legacyTrigger)
         }

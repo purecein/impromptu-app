@@ -133,9 +133,9 @@ struct SettingsView: View {
 
     @ViewBuilder
     private func deviceRow(for displayName: String, isActive: Bool) -> some View {
-        let key        = MIDIManager.normalizedName(displayName)
-        let isEnabled  = !settings.disabledSources.contains(key)
-        let triggers   = settings.deviceTriggers[key]
+        let key        = displayName
+        let isEnabled  = settings.isSourceEnabled(key)
+        let triggers   = settings.triggers(for: key)
 
         VStack(alignment: .leading, spacing: 8) {
             Toggle(isOn: enabledBinding(for: key)) {
@@ -379,12 +379,8 @@ struct SettingsView: View {
 
     private func enabledBinding(for source: String) -> Binding<Bool> {
         Binding(
-            get: { !settings.disabledSources.contains(source) },
-            set: { isEnabled in
-                if isEnabled { settings.disabledSources.remove(source) }
-                else         { settings.disabledSources.insert(source) }
-                settings.persist()
-            }
+            get: { settings.isSourceEnabled(source) },
+            set: { settings.setSourceEnabled($0, for: source) }
         )
     }
 

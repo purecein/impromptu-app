@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import AppKit
+import CoreMIDI
 
 /// 앱 전역 서비스를 소유하고 MIDI → Audio/Recording 연결을 담당.
 final class AppServices: ObservableObject {
@@ -19,11 +20,12 @@ final class AppServices: ObservableObject {
 
     init() {
         // SwiftUI creates AppServices on the main actor at app launch.
-        let (templates, soundFonts, store) = MainActor.assumeIsolated { [settings, audioEngine] in
+        let (templates, soundFonts, store) = MainActor.assumeIsolated { [settings, audioEngine, midiManager] in
             let templates = TemplateManager()
             let soundFonts = SoundFontManager()
             let preview = TemplatePresetPreview(fonts: soundFonts, load: audioEngine.applyLivePreset)
             let store = RecordingStore(templateManager: templates, settings: settings,
+                                       midiSources: midiManager.sourceUpdates,
                                        resolvePreset: soundFonts.resolve,
                                        applyLivePreset: preview.applyCanonical,
                                        setMetronomeGrid: audioEngine.metronome.setGrid)
@@ -49,9 +51,10 @@ final class AppServices: ObservableObject {
             .sink { [metronome = audioEngine.metronome] in metronome.setVolume($0) }
             .store(in: &cancellables)
 
-        midiManager.onMIDIEvent = { [weak store, audioEngine] event, hostTime, sourceName in
-            store?.receiveMIDI(event, hostTime: hostTime, source: sourceName, play: audioEngine.handle)
+        let receive: (MIDIEndpointRef, MIDIManager.PacketEvents) -> Void = { [weak store, audioEngine] endpoint, events in
+            store?.receiveMIDI(from: endpoint, events: events, play: audioEngine.handle)
         }
+        MainActor.assumeIsolated { midiManager.startReceiving(onPacket: receive) }
 
         // 앱 종료 전에 정지가 확정된 자동 저장 테이크를 저장한다.
         NotificationCenter.default.addObserver(

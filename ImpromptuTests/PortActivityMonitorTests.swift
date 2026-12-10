@@ -1,4 +1,6 @@
+import Combine
 import CoreMIDI
+import Foundation
 import Testing
 @testable import Impromptu
 
@@ -76,6 +78,45 @@ struct PortActivityMonitorTests {
         monitor.sample(at: now)
         #expect(monitor.activeEndpoints.isEmpty)
         monitor.stop()
+    }
+
+    @Test @MainActor func propertyChangeRefreshesRecordingAndActivityCatalogs() async throws {
+        let input = FakePortActivityInput()
+        let monitor = PortActivityMonitor(input: input)
+        let manager = MIDIManager(readSources: input.sources)
+        var recordingSources: [MIDIInputSource] = []
+        let subscription = manager.sourceUpdates.sink { recordingSources = $0 }
+        defer {
+            subscription.cancel()
+            monitor.stop()
+        }
+        monitor.start()
+        let refreshMonitor = try #require(input.onSourcesChanged)
+
+        for (property, object, type, name): (CFString, MIDIObjectRef, MIDIObjectType, String) in [
+            (kMIDIPropertyName, 100, .device, "Renamed device MIDI Port"),
+            (kMIDIPropertyDisplayName, 1, .source, "Renamed endpoint")
+        ] {
+            input.availableSources[0] = .init(id: 1, displayName: name)
+            var notification = MIDIObjectPropertyChangeNotification(
+                messageID: .msgPropertyChanged,
+                messageSize: UInt32(MemoryLayout<MIDIObjectPropertyChangeNotification>.size),
+                object: object, objectType: type, propertyName: .passUnretained(property))
+            withUnsafePointer(to: &notification) { pointer in
+                let header = UnsafeRawPointer(pointer).assumingMemoryBound(to: MIDINotification.self)
+                manager.handleNotification(header)
+                MIDIInputSource.scheduleCatalogRefresh(for: header, refresh: refreshMonitor)
+            }
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+
+            #expect(recordingSources == input.availableSources)
+            #expect(manager.connectedSources == input.availableSources.map(\.displayName))
+            #expect(monitor.sources == input.availableSources)
+            #expect(input.connections == [1, 2])
+            #expect(input.disconnections.isEmpty)
+        }
     }
 
     @Test @MainActor func matchingNormalizedNamesHaveIndependent200msWindows() throws {

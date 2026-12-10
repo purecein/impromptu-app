@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Combine
+import CoreMIDI
 
 /// 레코딩 상태 관리 + 저장된/미저장 항목 목록을 담당.
 /// MIDI 입력은 락으로 보호된 캡처에 기록하고, 완료된 전환을 메인 큐에서 반영한다.
@@ -47,6 +48,7 @@ final class RecordingStore: ObservableObject {
     init(
         templateManager: TemplateManager,
         settings: SettingsStore? = nil,
+        midiSources: AnyPublisher<[MIDIInputSource], Never>? = nil,
         saveDirectory: URL? = nil,
         saveMode: SettingsStore.SaveMode? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
@@ -75,9 +77,22 @@ final class RecordingStore: ObservableObject {
             self?.refreshCurrentTemplate()
         }
         if let settings {
-            routingSubscription = settings.$disabledSources.combineLatest(settings.$learningTarget, settings.$deviceTriggers)
-                .sink { [weak self] disabledSources, learningTarget, triggers in
-                    self?.updateMIDIRouting(disabledSources: disabledSources, learningTarget: learningTarget, triggers: triggers)
+            let sourceUpdates = midiSources?.map(Optional.some).eraseToAnyPublisher()
+                ?? Just(nil).eraseToAnyPublisher()
+            routingSubscription = settings.midiRoutingDidChange.prepend(()).combineLatest(sourceUpdates)
+                .sink { [weak self, weak settings] _, sources in
+                    guard let self, let settings else { return }
+                    let endpointNames = (sources ?? []).reduce(into: [MIDIEndpointRef: String]()) {
+                        $0[$1.id] = $1.displayName
+                    }
+                    let names = Set(endpointNames.values)
+                    let routingNames = self.input.sourceNamesForRoutingUpdate().union(names)
+                    let routing = settings.resolvedMIDIRouting(for: Array(routingNames))
+                    self.input.updateRouting(.init(endpointNames: endpointNames,
+                                                   availableSources: sources.map { _ in names },
+                                                   disabledSources: routing.disabledSources,
+                                                   triggers: routing.triggers,
+                                                   learningTarget: settings.learningTarget))
                 }
         }
         scanDiskFiles()
@@ -174,13 +189,18 @@ final class RecordingStore: ObservableObject {
         input.receive(event, hostTime: hostTime, source: source, play: play, publish: enqueue)
     }
 
+    nonisolated func receiveMIDI(
+        from endpoint: MIDIEndpointRef, events: MIDIManager.PacketEvents, play: @escaping (MIDIEvent) -> Void = { _ in }
+    ) {
+        input.receive(from: endpoint, events: events, play: play, publish: enqueue)
+    }
+
     nonisolated func updateMIDIRouting(
         disabledSources: Set<String>,
         learningTarget: SettingsStore.LearningTarget?,
         triggers: [String: SettingsStore.DeviceTriggers]
     ) {
-        input.updateRouting(disabledSources: disabledSources, learningTarget: learningTarget,
-                            triggers: triggers)
+        input.updateRouting(.init(disabledSources: disabledSources, triggers: triggers, learningTarget: learningTarget))
     }
 
     private nonisolated func enqueue(_ result: RecordingMIDIInput.Result) {

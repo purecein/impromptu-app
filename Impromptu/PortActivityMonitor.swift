@@ -6,6 +6,39 @@ import os
 struct MIDIInputSource: Identifiable, Equatable {
     let id: MIDIEndpointRef
     let displayName: String
+
+    static func current() -> [Self] {
+        (0..<MIDIGetNumberOfSources()).compactMap { index in
+            let endpoint = MIDIGetSource(index)
+            guard endpoint != 0 else { return nil }
+
+            var name: Unmanaged<CFString>?
+            let status = MIDIObjectGetStringProperty(endpoint, kMIDIPropertyDisplayName, &name)
+            let displayName = (status == noErr ? name?.takeRetainedValue() as String? : nil) ?? "Unknown"
+            return Self(id: endpoint, displayName: displayName)
+        }
+    }
+
+    static func scheduleCatalogRefresh(
+        for notification: UnsafePointer<MIDINotification>,
+        refresh: @escaping @MainActor @Sendable () -> Void
+    ) {
+        switch notification.pointee.messageID {
+        case .msgObjectAdded, .msgObjectRemoved, .msgSetupChanged:
+            break
+        case .msgPropertyChanged:
+            guard notification.pointee.messageSize >= MemoryLayout<MIDIObjectPropertyChangeNotification>.size else {
+                return
+            }
+            let change = UnsafeRawPointer(notification).assumingMemoryBound(to: MIDIObjectPropertyChangeNotification.self)
+            // A device or entity name can change a child endpoint's display name.
+            let property = change.pointee.propertyName.takeUnretainedValue()
+            guard property == kMIDIPropertyName || property == kMIDIPropertyDisplayName else { return }
+        default:
+            return
+        }
+        DispatchQueue.main.async { refresh() }
+    }
 }
 
 @MainActor
@@ -142,12 +175,7 @@ private final class CoreMIDIPortActivityInput: PortActivityInput {
         let clientStatus = MIDIClientCreateWithBlock(
             "net.ceinfactory.app.impromptu.monitor.client" as CFString, &client
         ) { @Sendable notification in
-            switch notification.pointee.messageID {
-            case .msgObjectAdded, .msgObjectRemoved, .msgSetupChanged:
-                DispatchQueue.main.async { onSourcesChanged() }
-            default:
-                break
-            }
+            MIDIInputSource.scheduleCatalogRefresh(for: notification, refresh: onSourcesChanged)
         }
         guard clientStatus == noErr else { return false }
 
@@ -161,18 +189,7 @@ private final class CoreMIDIPortActivityInput: PortActivityInput {
         return portStatus == noErr
     }
 
-    func sources() -> [MIDIInputSource] {
-        (0..<MIDIGetNumberOfSources()).compactMap { index in
-            let endpoint = MIDIGetSource(index)
-            guard endpoint != 0 else { return nil }
-
-            var name: Unmanaged<CFString>?
-            let status = MIDIObjectGetStringProperty(endpoint, kMIDIPropertyDisplayName, &name)
-            // Match MIDIManager's fallback because the existing recording toggle uses this name.
-            let displayName = (status == noErr ? name?.takeRetainedValue() as String? : nil) ?? "Unknown"
-            return MIDIInputSource(id: endpoint, displayName: displayName)
-        }
-    }
+    func sources() -> [MIDIInputSource] { MIDIInputSource.current() }
 
     func connect(_ endpoint: MIDIEndpointRef) -> Bool {
         MIDIPortConnectSource(port, endpoint, UnsafeMutableRawPointer(bitPattern: UInt(endpoint))) == noErr

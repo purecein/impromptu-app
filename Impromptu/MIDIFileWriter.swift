@@ -20,29 +20,72 @@ struct MIDIFileWriter {
         let dir = directory ?? savesDirectory()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        let dateStr = dateString(from: date)
-        let isMultiDevice = tracks.count > 1
-        var savedURLs: [URL] = []
+        let prefix = "Impromptu_\(dateString(from: date))"
+        let orderedTracks = tracks.sorted(by: { $0.key < $1.key })
+        let stems = orderedTracks.map { source, _ in
+            tracks.count > 1 ? boundedPortStem(prefix: "\(prefix)_", source: source) : prefix
+        }
 
-        for (sourceName, events) in tracks.sorted(by: { $0.key < $1.key }) {
-            let stem = isMultiDevice ? "Impromptu_\(dateStr)_\(sourceName)" : "Impromptu_\(dateStr)"
-            let data = buildSMF(
-                events: events, startHostTime: startHostTime, bpm: bpm,
-                instrumentName: instrumentName, soundFontTag: soundFontTag)
+        while true {
+            let urls = try plannedURLs(in: dir, stems: stems)
+            var savedURLs: [URL] = []
+            do {
+                for (track, url) in zip(orderedTracks, urls) {
+                    let data = buildSMF(
+                        events: track.value, startHostTime: startHostTime, bpm: bpm,
+                        instrumentName: instrumentName, soundFontTag: soundFontTag)
+                    try data.write(to: url, options: .withoutOverwriting)
+                    savedURLs.append(url)
+                }
+                return savedURLs
+            } catch {
+                // If another writer claimed a planned name, release this batch before replanning.
+                for url in savedURLs { try FileManager.default.removeItem(at: url) }
+                guard (error as? CocoaError)?.code == .fileWriteFileExists else { throw error }
+            }
+        }
+    }
+
+    private static func plannedURLs(in directory: URL, stems: [String]) throws -> [URL] {
+        let fileManager = FileManager.default
+        var reserved = Set(try fileManager.contentsOfDirectory(atPath: directory.path).map(collisionKey))
+        return stems.map { stem in
             var number = 1
             while true {
                 let suffix = number == 1 ? "" : "_\(number)"
-                let url = dir.appendingPathComponent("\(stem)\(suffix).mid")
-                do {
-                    try data.write(to: url, options: .withoutOverwriting)
-                    savedURLs.append(url)
-                    break
-                } catch let error as CocoaError where error.code == .fileWriteFileExists {
-                    number += 1
+                let filename = "\(stem)\(suffix).mid"
+                let url = directory.appendingPathComponent(filename)
+                if !fileManager.fileExists(atPath: url.path),
+                   reserved.insert(collisionKey(filename)).inserted {
+                    return url
                 }
+                number += 1
             }
         }
-        return savedURLs
+    }
+
+    private static func collisionKey(_ filename: String) -> String {
+        filename.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    private static func safePortSuffix(_ name: String) -> String {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "Port" }
+        let reserved = CharacterSet(charactersIn: #"/:\?*"<>|"#).union(.controlCharacters)
+        return name.components(separatedBy: reserved).joined(separator: "-")
+    }
+
+    private static func boundedPortStem(prefix: String, source: String) -> String {
+        // Reserve room for ".mid" and every possible numeric suffix.
+        var remaining = 200 - prefix.utf8.count - ".mid".utf8.count - "_\(Int.max)".utf8.count
+        var result = prefix
+        for character in safePortSuffix(source) {
+            let text = String(character)
+            let bytes = max(text.utf8.count, text.decomposedStringWithCanonicalMapping.utf8.count)
+            guard bytes <= remaining else { break }
+            result.append(character)
+            remaining -= bytes
+        }
+        return result == prefix ? prefix + "Port" : result
     }
 
     // MARK: - SMF Builder

@@ -1,4 +1,5 @@
 import Foundation
+import CoreMIDI
 
 /// Serializes physical MIDI input and UI transport against one armed or recording session.
 final class RecordingMIDIInput: @unchecked Sendable {
@@ -85,9 +86,10 @@ final class RecordingMIDIInput: @unchecked Sendable {
             grids.append(grid)
         }
 
-        mutating func buffer(controller: UInt8, value: UInt8, source: String) {
+        mutating func buffer(controller: UInt8, value: UInt8, source: String, endpoint: MIDIEndpointRef?) {
             guard RecordingExclusions.recordsController(controller, excluding: exclusions[source]) else { return }
-            controllers[source, default: [:]][controller] = BufferedController(value: value, order: nextOrder)
+            controllers[source, default: [:]][controller] = BufferedController(value: value, order: nextOrder,
+                                                                               endpoint: endpoint)
             nextOrder += 1
         }
     }
@@ -95,6 +97,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
     private struct BufferedController {
         let value: UInt8
         let order: Int
+        let endpoint: MIDIEndpointRef?
     }
 
     private let lock = NSLock()
@@ -102,9 +105,17 @@ final class RecordingMIDIInput: @unchecked Sendable {
     private var template: Template
     private var resolvedPreset: ResolvedSoundFontPreset?
     private var effectiveTempo: Int
-    private var disabledSources: Set<String> = []
-    private var triggers: [String: SettingsStore.DeviceTriggers] = [:]
-    private var learningTarget: SettingsStore.LearningTarget?
+    struct Routing {
+        var endpointNames: [MIDIEndpointRef: String] = [:]
+        var availableSources: Set<String>?
+        var disabledSources: Set<String> = []
+        var triggers: [String: SettingsStore.DeviceTriggers] = [:]
+        var learningTarget: SettingsStore.LearningTarget?
+    }
+
+    private var routing = Routing()
+    // Covers both the armed and recording states. Cleared when the take ends.
+    private var takeSourceNames: [MIDIEndpointRef: String] = [:]
     private var submittedLearnID: UUID?
     private var waiting: Waiting?
     private var active: Active?
@@ -235,16 +246,32 @@ final class RecordingMIDIInput: @unchecked Sendable {
         }
     }
 
-    func updateRouting(
-        disabledSources: Set<String>,
-        learningTarget: SettingsStore.LearningTarget?,
-        triggers: [String: SettingsStore.DeviceTriggers]
+    @MainActor
+    func sourceNamesForRoutingUpdate() -> Set<String> {
+        lock.withLock {
+            // A callback can start a take while settings are being resolved. It can only
+            // pin names from the current catalog, so include those along with existing pins.
+            Set(routing.endpointNames.values).union(takeSourceNames.values)
+        }
+    }
+
+    func updateRouting(_ routing: Routing) {
+        lock.withLock {
+            if self.routing.learningTarget?.id != routing.learningTarget?.id { submittedLearnID = nil }
+            self.routing = routing
+        }
+    }
+
+    func receive(
+        from endpoint: MIDIEndpointRef, events: MIDIManager.PacketEvents,
+        play: @escaping (MIDIEvent) -> Void, publish: @escaping (Result) -> Void
     ) {
         lock.withLock {
-            if self.learningTarget?.id != learningTarget?.id { submittedLearnID = nil }
-            self.disabledSources = disabledSources
-            self.learningTarget = learningTarget
-            self.triggers = triggers
+            guard !isShuttingDown, let currentName = routing.endpointNames[endpoint] else { return }
+            events { event, hostTime in
+                let time = hostTime == 0 ? mach_absolute_time() : hostTime
+                deliver(event, at: time, source: currentName, endpoint: endpoint, play: play, publish: publish)
+            }
         }
     }
 
@@ -254,7 +281,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
         play: (MIDIEvent) -> Void, publish: (Result) -> Void
     ) {
         lock.withLock {
-            guard !isShuttingDown else { return }
+            guard !isShuttingDown, routing.availableSources?.contains(source) != false else { return }
             let time = hostTime == 0 ? mach_absolute_time() : hostTime
             deliver(event, at: time, source: source, play: play, publish: publish)
         }
@@ -262,9 +289,17 @@ final class RecordingMIDIInput: @unchecked Sendable {
 
     // Called only under lock.
     private func deliver(
-        _ event: MIDIEvent, at time: UInt64, source: String, play: (MIDIEvent) -> Void, publish: (Result) -> Void
+        _ event: MIDIEvent, at time: UInt64, source currentName: String, endpoint: MIDIEndpointRef? = nil,
+        play: (MIDIEvent) -> Void, publish: (Result) -> Void
     ) {
-        if let target = learningTarget, target.sourceName == source {
+        let pinnedName = endpoint.flatMap { takeSourceNames[$0] }
+        let source = pinnedName ?? currentName
+        if let endpoint, pinnedName == nil, active != nil || waiting != nil {
+            takeSourceNames[endpoint] = currentName
+        }
+        let disabled = isDisabled(source: source, currentName: currentName)
+        if let target = routing.learningTarget, target.sourceName == source || target.sourceName == currentName,
+           !disabled || (active == nil && waiting == nil) {
             let (trigger, pressed) = Self.triggerInput(event)
             if let trigger, submittedLearnID != target.id,
                (target.role == .bpmKnob ? trigger.kind == .cc : pressed) {
@@ -274,28 +309,33 @@ final class RecordingMIDIInput: @unchecked Sendable {
             play(event)
             return
         }
-        guard !disabledSources.contains(source) else { return }
+        guard !disabled else { return }
         play(event)
 
-        if let mapping = triggers[source] {
-            if case .controlChange(_, let controller, let value) = event, controller == mapping.bpmKnobCC {
-                adjustTempo(value, at: time, publish: publish)
-                return
-            }
+        let pinnedMapping = routing.triggers[source]
+        let currentMapping = source == currentName ? nil : routing.triggers[currentName]
+        if pinnedMapping != nil || currentMapping != nil {
             let (trigger, pressed) = Self.triggerInput(event)
-            if let trigger, trigger == mapping.start {
-                if pressed { start(at: time, date: now(), publish: publish) }
-                return
-            }
-            if let trigger, trigger == mapping.stop {
-                if pressed { stop(at: time, publish: publish) }
+            let pinnedRole = trigger.flatMap { Self.mappedRole(for: $0, in: pinnedMapping) }
+            let currentRole = trigger.flatMap { Self.mappedRole(for: $0, in: currentMapping) }
+            // A rename can give one event two roles. Keep Stop usable during the take.
+            let role = pinnedRole == .stop ? pinnedRole : currentRole ?? pinnedRole
+            if let role {
+                switch role {
+                case .start:
+                    if pressed { start(at: time, date: now(), publish: publish) }
+                case .stop:
+                    if pressed { stop(at: time, publish: publish) }
+                case .bpmKnob:
+                    if case .controlChange(_, _, let value) = event { adjustTempo(value, at: time, publish: publish) }
+                }
                 return
             }
         }
         if let armedHostTime = waiting?.armedHostTime, time >= armedHostTime {
             switch event {
             case .controlChange(_, let controller, let value):
-                waiting?.buffer(controller: controller, value: value, source: source)
+                waiting?.buffer(controller: controller, value: value, source: source, endpoint: endpoint)
             case .noteOn(_, let note, let velocity):
                 if velocity > 0, let waiting, waiting.exclusions[source]?.notes.contains(note) != true {
                     beginRecording(from: waiting, at: time, publish: publish)
@@ -340,6 +380,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
             presetUpdateID = nil
             waiting = nil
             active = nil
+            takeSourceNames = [:]
             let stopped = pendingStops
             pendingStops = []
             return stopped
@@ -351,6 +392,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
         guard active == nil, waiting == nil, time >= lastStopHostTime,
               var track = template.tracks.first else { return }
         let id = UUID()
+        takeSourceNames = routing.endpointNames
         let exclusions = snapshotExclusions()
         let metronome = MetronomeGrid(template: template, origin: time, bpm: effectiveTempo)
         if template.recordingStartMode == .firstNote {
@@ -379,11 +421,18 @@ final class RecordingMIDIInput: @unchecked Sendable {
                           presetUpdateID: presetUpdateID)
         let fileOrigin = MetronomeGrid.fileOrigin(forFirstNote: time, grids: waiting.grids)
         var capture = RecordingCapture(startHostTime: fileOrigin, track: track, exclusions: waiting.exclusions)
-        for (source, controllers) in waiting.controllers where !disabledSources.contains(source) {
+        for (source, controllers) in waiting.controllers {
+            guard !routing.disabledSources.contains(source) else { continue }
             let liveExclusions = exclusions(for: source)
             // Preserve the arrival order of the last values, including related CC sequences.
-            for (controller, buffered) in controllers.sorted(by: { $0.value.order < $1.value.order })
-            where RecordingExclusions.recordsController(controller, excluding: liveExclusions) {
+            for (controller, buffered) in controllers.sorted(by: { $0.value.order < $1.value.order }) {
+                let currentName = buffered.endpoint.flatMap { routing.endpointNames[$0] } ?? source
+                guard RecordingExclusions.recordsController(controller, excluding: liveExclusions) else { continue }
+                if currentName != source {
+                    let cc = SettingsStore.TriggerEvent(kind: .cc, number: controller)
+                    guard !routing.disabledSources.contains(currentName),
+                          Self.mappedRole(for: cc, in: routing.triggers[currentName]) == nil else { continue }
+                }
                 capture.append(.controlChange(channel: 0, controller: controller, value: buffered.value),
                                hostTime: fileOrigin, source: source)
             }
@@ -394,11 +443,15 @@ final class RecordingMIDIInput: @unchecked Sendable {
     }
 
     private func snapshotExclusions() -> [String: RecordingExclusions] {
-        triggers.mapValues { RecordingExclusions(triggers: $0) }
+        routing.triggers.mapValues { RecordingExclusions(triggers: $0) }
     }
 
     private func exclusions(for source: String) -> RecordingExclusions {
-        RecordingExclusions(triggers: triggers[source] ?? .init())
+        RecordingExclusions(triggers: routing.triggers[source] ?? .init())
+    }
+
+    private func isDisabled(source: String, currentName: String) -> Bool {
+        routing.disabledSources.contains(source) || (source != currentName && routing.disabledSources.contains(currentName))
     }
 
     static func decodeDelta(_ value: UInt8) -> Int {
@@ -421,6 +474,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
         if let waiting {
             guard time >= waiting.armedHostTime else { return }
             self.waiting = nil
+            takeSourceNames = [:]
             lastStopHostTime = time
             effectiveTempo = template.tempo.bpm
             publish(.cancelledWaiting(waiting.id, template: template))
@@ -429,6 +483,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
         // A template switch can promote the same waiting session before an already stamped Stop arrives.
         guard let finished = active, time >= finished.earliestStopHostTime else { return }
         active = nil
+        takeSourceNames = [:]
         lastStopHostTime = max(time, finished.start.hostTime)
         // Keep the finalized capture available until main queue delivery or termination claims it.
         pendingStops.append(Stop(start: finished.start, hostTime: time, date: now(),
@@ -444,5 +499,15 @@ final class RecordingMIDIInput: @unchecked Sendable {
         case .controlChange(_, let controller, let value): (.init(kind: .cc, number: controller), value > 0)
         default: (nil, false)
         }
+    }
+
+    private static func mappedRole(
+        for trigger: SettingsStore.TriggerEvent, in mapping: SettingsStore.DeviceTriggers?
+    ) -> SettingsStore.LearningTarget.Role? {
+        guard let mapping else { return nil }
+        if trigger.kind == .cc, trigger.number == mapping.bpmKnobCC { return .bpmKnob }
+        if trigger == mapping.start { return .start }
+        if trigger == mapping.stop { return .stop }
+        return nil
     }
 }

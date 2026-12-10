@@ -9,9 +9,7 @@ struct AppMenu: View {
 
     /// 연결된 소스 중 비활성화되지 않은 것이 하나라도 있으면 true
     private var hasActiveSources: Bool {
-        midiManager.connectedSources.contains {
-            !settings.disabledSources.contains(MIDIManager.normalizedName($0))
-        }
+        midiManager.connectedSources.contains(where: settings.isSourceEnabled)
     }
 
     var body: some View {
