@@ -546,10 +546,11 @@ Note Off 수신   → 길이 확정 → 양자화(quantize) → 렌더링
 
 | 사이트 | 한 줄 설명 |
 |--------|-----------|
-| soundfonts4u | 피아노 위주 SF2 (Nice-Steinway, Salamander C5 등) |
 | Musical Artifacts | 다양한 SF2 모음 (Yamaha S90ES 등) |
 | MuseScore 사운드폰트 안내 | GM 세트 (MuseScore_General, FluidR3 등) |
-| Hugging Face soundfonts4u 미러 | soundfonts4u 파일의 미러 |
+| Hugging Face soundfonts4u 미러 | soundfonts4u 파일의 미러 (Nice-Steinway, GeneralUser 등 피아노 위주 SF2) |
+
+> soundfonts4u 원 사이트(sites.google.com/site/soundfonts4u)는 폐쇄되어 목록에서 뺐다 (2026-12-10). 같은 파일은 Hugging Face 미러에 있다.
 
 - 정확한 URL은 구현 시 각 페이지를 열어 확인하고 넣는다.
 - 알려진 문제: GeneralUser GS는 개발 Mac에서 앱을 종료시킨다 (§4.6). 링크 목록에는 이 파일을 특정해 넣지 않는다.
@@ -758,7 +759,6 @@ v1.0의 "사운드폰트 / 악기" 직접 선택 영역을 **템플릿 요약 + 
   읽을 수 없는 파일 1개
   ─────────────────────────────────────────────────
   사운드폰트 받을 곳
-    soundfonts4u                 피아노 위주 SF2                    ↗
     Musical Artifacts            다양한 SF2 모음                    ↗
     MuseScore 사운드폰트 안내     GM 세트                            ↗
     Hugging Face (soundfonts4u)  soundfonts4u 미러                  ↗
@@ -963,7 +963,7 @@ v2.0에서 미리 도입해두는 추상화로 v3.0 도입 비용을 줄인다.
 2. GM 구성 파일의 추가 뱅크 표시
 3. Nice-Instruments-Extended 뱅크 1~3 소리가 Polyphone과 같은지, Yamaha C5의 `0:0`과 `0:5`가 같은 소리인지 (`sf2probe play`) — **확인 (2026-12-09):** 앱에서 Nice-Instruments-Extended 뱅크 0~3의 program 0이 서로 다른 소리로 재생됨(사용자 청취). Yamaha C5 비교는 파일 없음으로 미확인
 4. ~~폰트 교체 시 메모리 누적 — 샘플러 재사용 vs 매번 생성을 측정해 결정~~ **결정: 재사용 (2026-12-09).** S90ES ↔ DLS 12회 전환 phys_footprint 재사용 90.5 MiB / 매번 생성 89.5 MiB, 차이 없음
-5. 받을 곳 링크 4곳의 정확한 URL과 접속 가능 여부
+5. ~~받을 곳 링크 4곳의 정확한 URL과 접속 가능 여부~~ **확인 (2026-12-10):** 3곳 접속 확인, soundfonts4u 원 사이트는 폐쇄로 제외
 6. GeneralUser GS 크래시의 범위 · 원인 (다른 프로그램 24 / 40 등)
 7. Logic: Program Change에 따른 재생 음색 반응, Bank Select 없이 Program Change만 보이는지 / Cubase 미검증 — **확인 (2026-12-09, Logic):** 리전명 = 프리셋 이름, Program Change 반응, Bank Select 없음
 8. 폰트 파일이 없을 때 DLS 폴백이 `program` 번호를 유지하는지 — **확인 (2026-12-09):** 유지됨 (저장 메타 · 청취)

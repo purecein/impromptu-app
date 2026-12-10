@@ -45,7 +45,7 @@ struct ImpromptuApp: App {
                 .environmentObject(services.midiManager)
                 .environmentObject(services.audioEngine)
                 .environmentObject(services.settings)
-                .environmentObject(services.sfDownloader)
+                .environment(services.soundFontManager)
                 .environment(services.templateManager)
                 .environment(settingsNavigation)
         }

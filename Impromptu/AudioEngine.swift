@@ -16,14 +16,6 @@ struct AudioOutputDevice: Identifiable, Equatable {
 final class AudioEngine: ObservableObject {
 
     // Soundfont
-    @Published private(set) var availableSoundFonts: [SoundFont] = []
-    @Published private(set) var selectedSoundFont: SoundFont?
-    @Published private(set) var currentProgram: Int = 0
-
-    /// SF2가 로드되지 않아 macOS 내장 DLS 음색으로 동작 중이면 true.
-    /// false = SF2 로드됨, true = DLS 폴백 (앱 시작 기본값).
-    @Published private(set) var isFallbackMode: Bool = true
-
     // Output device
     @Published private(set) var outputDevices: [AudioOutputDevice] = []
 
@@ -34,16 +26,9 @@ final class AudioEngine: ObservableObject {
     var onOutputDeviceRestart: (() -> Void)?
     var onSoundFontSettingsAppeared: (() -> Void)?
 
-    // MARK: - 상수
-
-    /// UserDefaults에 저장되는 DLS 폴백의 고정 식별자
-    static let dlsIdentifier = "builtin_dls"
-
     // MARK: - UserDefaults keys
 
     private enum Keys {
-        static let soundFontID     = "impromptu.soundFontID"
-        static let program         = "impromptu.instrumentProgram"
         static let outputDeviceUID = "impromptu.outputDeviceUID"
     }
 
@@ -59,83 +44,7 @@ final class AudioEngine: ObservableObject {
         do { try engine.start() } catch { print("[AudioEngine] start: \(error)") }
 
         outputDevices       = discoverOutputDevices()
-        availableSoundFonts = discoverSoundFonts()
         restoreOutputDevice()
-    }
-
-    // MARK: - Soundfont discovery
-
-    private func discoverSoundFonts() -> [SoundFont] {
-        var fonts: [SoundFont] = []
-        var seenIDs = Set<String>()
-
-        // 1. ~/Library/Application Support/Impromptu/SoundFonts/ — 앱 다운로드 폴더
-        let appSupportDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Impromptu/SoundFonts")
-        appendSF2s(in: appSupportDir, to: &fonts, seenIDs: &seenIDs)
-
-        // 2. ~/Library/Audio/Sounds/Banks/ — 사용자가 직접 설치한 SF2
-        let banksDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Audio/Sounds/Banks")
-        appendSF2s(in: banksDir, to: &fonts, seenIDs: &seenIDs)
-
-        // 빈 배열도 정상 상태 — "사운드폰트 미설치"는 에러가 아님
-        return fonts
-    }
-
-    private func appendSF2s(in dir: URL,
-                             to fonts: inout [SoundFont],
-                             seenIDs: inout Set<String>) {
-        guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
-        ) else { return }
-        for url in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
-        where url.pathExtension.lowercased() == "sf2" {
-            let stem = url.deletingPathExtension().lastPathComponent
-            if seenIDs.insert(stem).inserted {
-                fonts.append(makeSoundFont(id: stem, url: url))
-            }
-        }
-    }
-
-    /// 카탈로그 항목의 id → 사람이 읽기 좋은 표시 이름 매핑.
-    /// SoundFontCatalogEntry.catalog의 id/displayName과 일치해야 함.
-    private static let knownDisplayNames: [String: String] = [
-        "GeneralUserGS":        "GeneralUser GS",
-        "SalamanderGrandPiano": "Salamander Grand Piano",
-    ]
-
-    private func makeSoundFont(id: String, url: URL) -> SoundFont {
-        let isPianoOnly  = id.localizedCaseInsensitiveContains("salamander")
-        let displayName  = Self.knownDisplayNames[id] ?? id
-        return SoundFont(id: id, displayName: displayName, url: url, isPianoOnly: isPianoOnly)
-    }
-
-    // MARK: - Soundfont persistence
-
-    // Legacy SF2 restoration is retained for the soundfont phase.
-    private func restoreSoundFont() {
-        let savedID = UserDefaults.standard.string(forKey: Keys.soundFontID)
-
-        // 명시적 DLS 선택이거나 저장값 없음 → DLS 폴백 유지 (기본 상태)
-        if savedID == nil || savedID == Self.dlsIdentifier {
-            isFallbackMode = true
-            return
-        }
-
-        // 저장된 SF2가 목록에 있고 파일도 존재할 때만 로드
-        guard let sf = availableSoundFonts.first(where: { $0.id == savedID }) else {
-            isFallbackMode = true; return
-        }
-        let savedProgram = UserDefaults.standard.integer(forKey: Keys.program)
-        applyLoad(sf: sf, program: sf.isPianoOnly ? 0 : savedProgram, persist: false)
-    }
-
-    private func persistSoundFont() {
-        // DLS 폴백이면 dlsIdentifier를, SF2 선택 중이면 해당 ID를 저장
-        let idToSave = selectedSoundFont?.id ?? Self.dlsIdentifier
-        UserDefaults.standard.set(idToSave,      forKey: Keys.soundFontID)
-        UserDefaults.standard.set(currentProgram, forKey: Keys.program)
     }
 
     // MARK: - Public soundfont API
@@ -166,89 +75,9 @@ final class AudioEngine: ObservableObject {
         }
     }
 
-    /// 다운로드 완료 후 목록 재검색. 메인 스레드에서 호출.
-    func refreshSoundFonts() {
-        availableSoundFonts = discoverSoundFonts()
-    }
-
-
     /// macOS 내장 GM DLS 파일 경로 (CoreAudio 번들 내 고정 위치).
     private static let systemDLSURL = URL(fileURLWithPath:
         "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls")
-
-    /// DLS 폴백 모드로 전환. 시스템 DLS를 명시 로드해 SF2 뱅크를 교체.
-    func selectDLS() {
-        selectedSoundFont = nil
-        isFallbackMode    = true
-        persistSoundFont()
-        reloadCurrentAudio()
-        print("[AudioEngine] switched to DLS fallback")
-    }
-
-    /// 현재 모드에 맞게 sampler를 (재)로드.
-    /// DLS 모드: 시스템 DLS 파일 로드. SF2 모드: 해당 SF2 로드.
-    /// 엔진 재시작 후나 selectDLS() 후에 호출해 sampler 상태를 실제와 일치시킴.
-    private func reloadCurrentAudio() {
-        if let sf = selectedSoundFont {
-            _ = loadURL(sf.url, program: currentProgram)
-        } else {
-            // DLS: 시스템 DLS 파일이 있을 때만 로드 (없으면 sampler 기본 DLS 유지)
-            if FileManager.default.fileExists(atPath: Self.systemDLSURL.path) {
-                _ = loadURL(Self.systemDLSURL, program: currentProgram)
-            }
-        }
-    }
-
-    func setSoundFont(_ sf: SoundFont) {
-        applyLoad(sf: sf, program: sf.isPianoOnly ? 0 : currentProgram, persist: true)
-    }
-
-    func setInstrument(program: Int) {
-        if let sf = selectedSoundFont, !sf.isPianoOnly {
-            // SF2 모드: SF2 재로드로 program 변경
-            applyLoad(sf: sf, program: program, persist: true)
-        } else if isFallbackMode {
-            // DLS 폴백 모드: Program Change 메시지 직접 전송 (GM 128종 지원)
-            sampler.sendProgramChange(UInt8(clamping: program), onChannel: 0)
-            currentProgram = program
-            UserDefaults.standard.set(program, forKey: Keys.program)
-        }
-    }
-
-    private func applyLoad(sf: SoundFont, program: Int, persist: Bool) {
-        // 파일이 삭제됐으면 DLS 폴백으로 전환
-        guard FileManager.default.fileExists(atPath: sf.url.path) else {
-            print("[AudioEngine] SF2 not found, falling back to DLS: \(sf.url.lastPathComponent)")
-            selectedSoundFont = nil
-            isFallbackMode    = true
-            return
-        }
-        guard loadURL(sf.url, program: program) else {
-            isFallbackMode = true
-            return
-        }
-        selectedSoundFont = sf
-        currentProgram    = program
-        isFallbackMode    = false
-        if persist { persistSoundFont() }
-    }
-
-    @discardableResult
-    private func loadURL(_ url: URL, program: Int) -> Bool {
-        do {
-            try sampler.loadSoundBankInstrument(
-                at: url,
-                program: UInt8(clamping: program),
-                bankMSB: UInt8(kAUSampler_DefaultMelodicBankMSB),
-                bankLSB: UInt8(kAUSampler_DefaultBankLSB)
-            )
-            print("[AudioEngine] loaded \(url.lastPathComponent) prog=\(program)")
-            return true
-        } catch {
-            print("[AudioEngine] load failed: \(url.lastPathComponent) — \(error)")
-            return false
-        }
-    }
 
     // MARK: - Output device discovery
 
@@ -326,8 +155,7 @@ final class AudioEngine: ObservableObject {
         do {
             try engine.outputNode.auAudioUnit.setDeviceID(device.deviceID)
             try engine.start()
-            if let onOutputDeviceRestart { onOutputDeviceRestart() }
-            else { reloadCurrentAudio() }
+            onOutputDeviceRestart?()
             UserDefaults.standard.set(uid, forKey: Keys.outputDeviceUID)
         } catch {
             print("[AudioEngine] setOutputDevice failed: \(error)")
@@ -353,8 +181,7 @@ final class AudioEngine: ObservableObject {
         do {
             try engine.outputNode.auAudioUnit.setDeviceID(defaultID)
             try engine.start()
-            if let onOutputDeviceRestart { onOutputDeviceRestart() }
-            else { reloadCurrentAudio() }
+            onOutputDeviceRestart?()
             UserDefaults.standard.removeObject(forKey: Keys.outputDeviceUID)
         } catch {
             print("[AudioEngine] resetOutputDevice failed: \(error)")
@@ -401,8 +228,6 @@ final class AudioEngine: ObservableObject {
     // MARK: - MIDI event handling (thread-safe)
 
     func handle(_ event: MIDIEvent) {
-        // SF2 미로드 상태(isFallbackMode)에서도 sampler에 이벤트를 전달.
-        // AVAudioUnitSampler는 SF2 없이도 내장 DLS 음색으로 재생함.
         switch event {
         case .noteOn(let ch, let note, let vel):
             sampler.startNote(note, withVelocity: vel, onChannel: ch)

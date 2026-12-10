@@ -60,6 +60,15 @@ struct TemplateDraft: Equatable {
         denominator = String(template.timeSignature.denominator)
     }
 
+    var preset: PresetRef? {
+        template.tracks.first?.preset
+    }
+
+    mutating func selectPreset(_ preset: PresetRef) {
+        guard !template.tracks.isEmpty else { return }
+        template.tracks[0].preset = preset
+    }
+
     static func newTemplate(from source: Template, name: String) -> Template {
         var template = source
         template.id = UUID()

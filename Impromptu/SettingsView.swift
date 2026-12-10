@@ -51,7 +51,6 @@ struct SettingsView: View {
     @EnvironmentObject var midiManager: MIDIManager
     @EnvironmentObject var audioEngine: AudioEngine
     @EnvironmentObject var settings:    SettingsStore
-    @EnvironmentObject var downloader:  SoundFontDownloadManager
 
     @Environment(SettingsNavigation.self) private var navigation
 
@@ -62,15 +61,6 @@ struct SettingsView: View {
             detailView
         }
         .frame(minWidth: 650, minHeight: 450)
-        // 다운로드 실패 알림
-        .alert("settings.soundfont.error.title", isPresented: Binding(
-            get: { downloader.errorMessage != nil },
-            set: { if !$0 { downloader.errorMessage = nil } }
-        )) {
-            Button("settings.soundfont.error.confirm", role: .cancel) { downloader.errorMessage = nil }
-        } message: {
-            Text(downloader.errorMessage ?? "")
-        }
     }
 
     // MARK: - Sidebar
@@ -94,7 +84,9 @@ struct SettingsView: View {
         case .audio:     audioSection
         case .save:      saveSection
         case .templates: TemplateSettingsView()
-        case .soundFont: soundFontSection
+        case .soundFont:
+            SoundFontSettingsView()
+                .onAppear { audioEngine.onSoundFontSettingsAppeared?() }
         case .about:     aboutSection
         }
     }
@@ -262,21 +254,6 @@ struct SettingsView: View {
         .navigationTitle("settings.sidebar.save")
     }
 
-    // MARK: - 사운드폰트 섹션
-
-    private var soundFontSection: some View {
-        Form {
-            Section {
-                ForEach(SoundFontCatalogEntry.catalog) { entry in
-                    SoundFontEntryRow(entry: entry, downloader: downloader)
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .navigationTitle("settings.sidebar.soundfont")
-        .onAppear { audioEngine.onSoundFontSettingsAppeared?() }
-    }
-
     // MARK: - 정보 섹션
 
     private var aboutSection: some View {
@@ -401,78 +378,6 @@ struct SettingsView: View {
             settings.saveDirectory = url
             settings.persist()
         }
-    }
-}
-
-// MARK: - SoundFontEntryRow
-
-private struct SoundFontEntryRow: View {
-    let entry: SoundFontCatalogEntry
-    @ObservedObject var downloader: SoundFontDownloadManager
-
-    private var isInstalled:   Bool { downloader.installedIDs.contains(entry.id) }
-    private var isActive:      Bool { downloader.downloadingID == entry.id }
-    private var isExtracting:  Bool { isActive && downloader.isExtracting }
-    private var isDownloading: Bool { isActive && !downloader.isExtracting }
-    private var isOtherBusy:   Bool { downloader.downloadingID != nil && !isActive }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(entry.displayName)
-                    .fontWeight(.medium)
-                Text(verbatim: String(format: String(localized: "settings.soundfont.size"), entry.expectedSizeMB))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            if isInstalled {
-                HStack(spacing: 8) {
-                    Text("settings.soundfont.installed")
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.green.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                    Button(role: .destructive) {
-                        downloader.delete(entry)
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityLabel(String(format: String(localized: "settings.soundfont.accessibility.delete"), entry.displayName))
-                }
-            } else if isExtracting {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("settings.soundfont.extracting")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            } else if isDownloading {
-                HStack(spacing: 6) {
-                    ProgressView(value: downloader.progress)
-                        .progressViewStyle(.linear)
-                        .frame(width: 100)
-                    Text("\(Int(downloader.progress * 100))%")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .frame(width: 32, alignment: .trailing)
-                    Button("settings.soundfont.cancel") { downloader.cancelDownload() }
-                        .controlSize(.mini)
-                }
-            } else {
-                Button("settings.soundfont.download") { downloader.startDownload(for: entry) }
-                    .controlSize(.small)
-                    .disabled(isOtherBusy)
-            }
-        }
-        .padding(.vertical, 2)
     }
 }
 

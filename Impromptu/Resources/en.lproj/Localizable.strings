@@ -27,13 +27,6 @@
 "studio.button.record_stop"      = "Stop Recording";
 "studio.help.no_device"          = "No MIDI device connected";
 "studio.help.all_disabled"       = "All MIDI devices are disabled. Enable devices in Settings.";
-"studio.picker.soundfont"        = "Soundfont";
-"studio.soundfont.system_dls"    = "System Default (DLS)";
-"studio.soundfont.low_quality"   = "Quality: Low";
-
-"studio.accessibility.soundfont" = "Select Soundfont";
-"studio.accessibility.category"  = "Select Instrument Category";
-"studio.accessibility.instrument"= "Select Instrument";
 
 "studio.list.title"              = "Recordings";
 "studio.list.count"              = "%d recordings";
@@ -90,6 +83,12 @@
 "templates.track" = "Track";
 "templates.soundfont" = "Soundfont";
 "templates.soundfont.dls" = "Built-in macOS (DLS)";
+"templates.soundfont.missing %@" = "%@ (File missing)";
+"templates.soundfont.fallback" = "The built-in DLS will play instead.";
+"templates.preset.bank %lld" = "Bank %lld";
+"templates.preset.additional_banks" = "Additional Banks";
+"templates.preset.load_failed" = "Could not load this preset. Saving will play the built-in DLS.";
+"templates.preview.session_disabled" = "Preview is off during a session.";
 "templates.preset" = "Preset";
 "templates.default" = "Default Template";
 "templates.make_default" = "Set as Default";
@@ -149,23 +148,30 @@
 
 // MARK: - Settings › Soundfonts
 
-/* %d = size in MB */
-"settings.soundfont.size"        = "~%d MB";
-"settings.soundfont.installed"   = "Installed";
-"settings.soundfont.extracting"  = "Extracting...";
-"settings.soundfont.download"    = "Download";
-"settings.soundfont.cancel"      = "Cancel";
-/* %@ = soundfont display name */
-"settings.soundfont.accessibility.delete" = "Delete %@";
-"settings.soundfont.error.title" = "Download Failed";
-"settings.soundfont.error.confirm" = "OK";
-/* %@ = error description */
-"settings.soundfont.error.extract"      = "Extraction failed: %@";
-"settings.soundfont.error.save"         = "Save failed: %@";
-/* %d = exit code */
-"settings.soundfont.error.extract_code" = "Extraction failed (exit code %d)";
-"settings.soundfont.error.sf2_not_found"= "SF2 file not found in ZIP";
-"settings.soundfont.error.temp_save"    = "Temp file save failed: %@";
+"settings.soundfont.folder" = "SoundFont Folder";
+"settings.soundfont.change" = "Change";
+"settings.soundfont.open_folder" = "Open in Finder";
+"settings.soundfont.rescan" = "Rescan";
+"settings.soundfont.scanning" = "Scanning SoundFonts";
+"settings.soundfont.folder_missing" = "⚠ Folder not found";
+"settings.soundfont.gm" = "GM 128 instruments";
+"settings.soundfont.default" = "(Default)";
+"settings.soundfont.presets %lld %@" = "Presets: %lld · %@";
+"settings.soundfont.size_unavailable" = "Size unavailable";
+"settings.soundfont.unreadable %lld" = "⚠ Unreadable files: %lld";
+"settings.soundfont.row_actions" = "SoundFont Actions";
+"settings.soundfont.reveal_file" = "Show in Finder";
+"settings.soundfont.change_title" = "Change the SoundFont folder?";
+"settings.soundfont.change_message" = "Changing the SoundFont folder will leave existing files in the old folder. Only .sf2 files in the new folder will appear in the list.";
+"settings.soundfont.cancel" = "Cancel";
+"settings.soundfont.sites" = "Where to Get SoundFonts";
+"settings.soundfont.sites.musical_artifacts.name" = "Musical Artifacts";
+"settings.soundfont.sites.musical_artifacts.description" = "A collection of SF2 files (Yamaha S90ES and more)";
+"settings.soundfont.sites.musescore.name" = "MuseScore SoundFont Guide";
+"settings.soundfont.sites.musescore.description" = "GM sets (MuseScore_General, FluidR3, and more)";
+"settings.soundfont.sites.hugging_face.name" = "Hugging Face (soundfonts4u)";
+"settings.soundfont.sites.hugging_face.description" = "Mirror of soundfonts4u files (piano-focused SF2)";
+"settings.soundfont.instructions" = "Place your downloaded .sf2 files in the SoundFont folder, then click [Rescan].";
 
 // MARK: - Settings › About
 

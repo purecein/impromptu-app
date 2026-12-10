@@ -27,13 +27,6 @@
 "studio.button.record_stop"      = "레코딩 종료";
 "studio.help.no_device"          = "MIDI 장치가 연결되지 않았습니다";
 "studio.help.all_disabled"       = "모든 MIDI 장치가 비활성화되었습니다. 설정에서 장치를 활성화하세요.";
-"studio.picker.soundfont"        = "사운드폰트";
-"studio.soundfont.system_dls"    = "시스템 기본 (DLS)";
-"studio.soundfont.low_quality"   = "음질: 낮음";
-
-"studio.accessibility.soundfont" = "사운드폰트 선택";
-"studio.accessibility.category"  = "악기 카테고리 선택";
-"studio.accessibility.instrument"= "악기 선택";
 
 "studio.list.title"              = "레코딩 파일";
 "studio.list.count"              = "%d개";
@@ -90,6 +83,12 @@
 "templates.track" = "트랙";
 "templates.soundfont" = "사운드폰트";
 "templates.soundfont.dls" = "macOS 내장 (DLS)";
+"templates.soundfont.missing %@" = "%@ (파일 없음)";
+"templates.soundfont.fallback" = "내장 DLS로 재생됩니다";
+"templates.preset.bank %lld" = "뱅크 %lld";
+"templates.preset.additional_banks" = "추가 뱅크";
+"templates.preset.load_failed" = "이 프리셋을 불러오지 못했습니다. 저장하면 내장 DLS로 재생됩니다";
+"templates.preview.session_disabled" = "세션 중에는 미리듣기가 꺼집니다";
 "templates.preset" = "프리셋";
 "templates.default" = "기본 템플릿";
 "templates.make_default" = "기본으로 지정";
@@ -149,23 +148,30 @@
 
 // MARK: - 설정 › 사운드폰트
 
-/* %d = 용량 (MB) */
-"settings.soundfont.size"        = "약 %d MB";
-"settings.soundfont.installed"   = "설치됨";
-"settings.soundfont.extracting"  = "압축 해제 중...";
-"settings.soundfont.download"    = "다운로드";
-"settings.soundfont.cancel"      = "취소";
-/* %@ = 사운드폰트 이름 */
-"settings.soundfont.accessibility.delete" = "%@ 삭제";
-"settings.soundfont.error.title" = "다운로드 실패";
-"settings.soundfont.error.confirm" = "확인";
-/* %@ = 오류 설명 */
-"settings.soundfont.error.extract"      = "압축 해제 실패: %@";
-"settings.soundfont.error.save"         = "저장 실패: %@";
-/* %d = 종료 코드 */
-"settings.soundfont.error.extract_code" = "압축 해제 실패 (종료 코드 %d)";
-"settings.soundfont.error.sf2_not_found"= "ZIP 안에서 SF2 파일을 찾을 수 없습니다";
-"settings.soundfont.error.temp_save"    = "임시 저장 실패: %@";
+"settings.soundfont.folder" = "사운드폰트 폴더";
+"settings.soundfont.change" = "변경";
+"settings.soundfont.open_folder" = "Finder에서 열기";
+"settings.soundfont.rescan" = "다시 스캔";
+"settings.soundfont.scanning" = "사운드폰트 스캔 중";
+"settings.soundfont.folder_missing" = "⚠ 폴더를 찾을 수 없습니다";
+"settings.soundfont.gm" = "GM 128종";
+"settings.soundfont.default" = "(기본)";
+"settings.soundfont.presets %lld %@" = "프리셋 %lld개 · %@";
+"settings.soundfont.size_unavailable" = "용량 확인 불가";
+"settings.soundfont.unreadable %lld" = "⚠ 읽을 수 없는 파일 %lld개";
+"settings.soundfont.row_actions" = "사운드폰트 항목 동작";
+"settings.soundfont.reveal_file" = "Finder에서 보기";
+"settings.soundfont.change_title" = "사운드폰트 폴더를 바꿀까요?";
+"settings.soundfont.change_message" = "사운드폰트 폴더를 바꾸면 기존 폴더의 파일은 옮겨지지 않습니다. 새 폴더에 있는 .sf2만 목록에 나타납니다.";
+"settings.soundfont.cancel" = "취소";
+"settings.soundfont.sites" = "사운드폰트 받을 곳";
+"settings.soundfont.sites.musical_artifacts.name" = "Musical Artifacts";
+"settings.soundfont.sites.musical_artifacts.description" = "다양한 SF2 모음 (Yamaha S90ES 등)";
+"settings.soundfont.sites.musescore.name" = "MuseScore 사운드폰트 안내";
+"settings.soundfont.sites.musescore.description" = "GM 세트 (MuseScore_General, FluidR3 등)";
+"settings.soundfont.sites.hugging_face.name" = "Hugging Face (soundfonts4u)";
+"settings.soundfont.sites.hugging_face.description" = "soundfonts4u 파일 미러 (피아노 위주 SF2)";
+"settings.soundfont.instructions" = "받은 .sf2 파일을 사운드폰트 폴더에 넣은 뒤 [다시 스캔]을 누르세요.";
 
 // MARK: - 설정 › 정보
 

@@ -18,7 +18,6 @@ final class MIDIPlayer: ObservableObject {
     /// url을 파싱해 itemID 태그로 재생 시작.
     /// 파일 내 메타 이벤트(0x04 악기명, 0x01 사운드폰트 태그)를 읽어
     /// 재생 전용 샘플러에 해당 사운드폰트/악기를 로드한 뒤 재생한다.
-    /// 스튜디오의 selectedSoundFont / currentProgram 등 상태는 변경하지 않는다.
     func play(url: URL, itemID: UUID) {
         stop()
         playingItemID = itemID

@@ -50,6 +50,7 @@ struct SoundFontTests {
             let manager = SoundFontManager(defaults: settings, defaultFolder: generatedDefault)
             await manager.rescan().value
             #expect(FileManager.default.fileExists(atPath: generatedDefault.path))
+            #expect(!manager.isFolderMissing)
             #expect(manager.fonts.map(\.id) == ["builtin:dls"])
 
             let gm = (0..<128).map { SoundFontPreset(bank: 0, program: $0, name: "GM \($0)") }
@@ -68,10 +69,14 @@ struct SoundFontTests {
             try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: true)
             try valid.write(to: subfolder.appendingPathComponent("Ignored.sf2"))
 
-            settings.set(custom.path, forKey: "soundFontFolder")
-            await manager.rescan().value
+            let scan = manager.changeFolder(to: custom)
+            #expect(manager.isScanning)
+            #expect(settings.string(forKey: "soundFontFolder") == custom.path)
+            await scan.value
 
             #expect(manager.folder.path == custom.path)
+            #expect(!manager.isFolderMissing)
+            #expect(!manager.isScanning)
             #expect(manager.fonts.map(\.id) == ["builtin:dls", "Full", "Partial"])
             let builtin = try #require(manager.fonts.first)
             let full = try #require(manager.fonts.first { $0.id == "Full" })
@@ -83,10 +88,67 @@ struct SoundFontTests {
             #expect(full.isGMLayout)
             #expect(!partial.isGMLayout)
             #expect(manager.unreadableFileCount == 3)
+            #expect(full.fileSize == valid.count)
+            let rows = manager.fonts.map(SoundFontSettingsRow.init(font:))
+            let size = ByteCountFormatter.string(fromByteCount: Int64(valid.count), countStyle: .file)
+            #expect(rows.first?.defaultBadge == String(localized: "settings.soundfont.default"))
+            #expect(rows.first?.detail == String(localized: "settings.soundfont.gm"))
+            #expect(rows.first?.file == nil)
+            let fullRow = try #require(rows.dropFirst().first)
+            #expect(fullRow.name == "Full")
+            #expect(fullRow.detail == String(localized: "settings.soundfont.presets \(129) \(size)"))
+            #expect(fullRow.defaultBadge == nil)
+            #expect(fullRow.file == full.path)
+            #expect(SoundFontSettingsRow.unreadableWarning(count: manager.unreadableFileCount)
+                    == String(localized: "settings.soundfont.unreadable \(3)"))
+            #expect(SoundFontSettingsRow.unreadableWarning(count: 0) == nil)
             let corrupt = PresetRef(fontId: "Wrong", bank: 7, program: 10, name: "Corrupt")
             #expect(manager.resolve(corrupt).status == .loadFailed)
             #expect(manager.resolve(corrupt).preset.program == 10)
         }
+    }
+
+    @Test @MainActor func missingCustomFolderFallsBackAndOnlyDefaultFolderIsRecreated() async throws {
+        try await withDirectory { directory in
+            let settings = try #require(UserDefaults(suiteName: UUID().uuidString))
+            let generatedDefault = directory.appendingPathComponent("Default")
+            let custom = directory.appendingPathComponent("Custom")
+            try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
+            try soundFont([.init(bank: 0, program: 0, name: "Piano")])
+                .write(to: custom.appendingPathComponent("Test.sf2"))
+            try Data().write(to: custom.appendingPathComponent("Broken.sf2"))
+            let manager = SoundFontManager(defaults: settings, defaultFolder: generatedDefault)
+            await manager.changeFolder(to: custom).value
+            let request = PresetRef(fontId: "Test", bank: 0, program: 0, name: "Piano")
+            #expect(manager.resolve(request).status == .normal)
+            #expect(manager.unreadableFileCount == 1)
+
+            try FileManager.default.removeItem(at: custom)
+            await manager.rescan().value
+            #expect(manager.isFolderMissing)
+            #expect(manager.fonts == [.dls])
+            #expect(manager.unreadableFileCount == 0)
+            #expect(manager.resolve(request).status == .missingFile)
+            #expect(!FileManager.default.fileExists(atPath: custom.path))
+            #expect(!FileManager.default.fileExists(atPath: generatedDefault.path))
+
+            await manager.changeFolder(to: generatedDefault).value
+            #expect(!manager.isFolderMissing)
+            #expect(manager.fonts == [.dls])
+            var isDirectory: ObjCBool = false
+            #expect(FileManager.default.fileExists(atPath: generatedDefault.path, isDirectory: &isDirectory))
+            #expect(isDirectory.boolValue)
+        }
+    }
+
+    @Test func soundFontSitesUseTheThreeConfiguredHTTPSURLs() {
+        let urls = SoundFontSites.all.map(\.url)
+        #expect(urls.map(\.absoluteString) == [
+            "https://musical-artifacts.com/artifacts?formats=sf2",
+            "https://musescore.org/en/handbook/3/soundfonts-and-sfz-files#list",
+            "https://huggingface.co/datasets/projectlosangeles/soundfonts4u"
+        ])
+        #expect(urls.allSatisfy { $0.scheme == "https" && $0.host?.isEmpty == false })
     }
 
     @Test @MainActor func resolvesExactFirstMissingAndFailedLoad() async throws {

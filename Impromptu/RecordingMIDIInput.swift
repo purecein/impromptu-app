@@ -10,7 +10,7 @@ final class RecordingMIDIInput: @unchecked Sendable {
         var resolvedPreset: ResolvedSoundFontPreset?
         let effectiveTempo: Int
         let metronome: MetronomeGrid?
-        fileprivate let presetUpdateID: UUID?
+        fileprivate var presetUpdateID: UUID?
     }
 
     struct Stop {
@@ -43,6 +43,17 @@ final class RecordingMIDIInput: @unchecked Sendable {
     enum TemplateUpdate {
         case rejected, updated, deferred, load(PresetUpdate)
     }
+
+    @MainActor
+    final class AuditionRestore {
+        fileprivate var sessionID: UUID?
+        fileprivate(set) var needsCanonicalRefresh = false
+
+        init(sessionID: UUID) { self.sessionID = sessionID }
+    }
+
+    // Scoped to the synchronous refresh that ends an editor audition on session entry.
+    @TaskLocal static var auditionRestore: AuditionRestore?
 
     private struct Active {
         var start: Start
@@ -128,9 +139,28 @@ final class RecordingMIDIInput: @unchecked Sendable {
         }
     }
 
+    @MainActor
     func updateIdlePreset(_ preset: ResolvedSoundFontPreset) -> PresetUpdate? {
-        lock.withLock {
-            guard !isShuttingDown, active == nil, waiting == nil else { return nil }
+        let restore = Self.auditionRestore
+        let sessionID = restore?.sessionID
+        restore?.sessionID = nil
+        return lock.withLock {
+            guard !isShuttingDown else { return nil }
+            if let active {
+                guard active.start.id == sessionID,
+                      let snapshot = active.start.resolvedPreset else { return nil }
+                restore?.needsCanonicalRefresh = preset != snapshot
+                let update = installPreset(snapshot)
+                // Let the existing completion reconcile this take even if Stop arrives during the load.
+                self.active?.start.presetUpdateID = update.id
+                return update
+            }
+            if let waiting {
+                guard waiting.id == sessionID,
+                      let snapshot = resolvedPreset else { return nil }
+                restore?.needsCanonicalRefresh = preset != snapshot
+                return installPreset(snapshot)
+            }
             return installPreset(preset)
         }
     }

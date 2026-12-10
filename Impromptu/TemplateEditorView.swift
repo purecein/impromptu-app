@@ -6,6 +6,7 @@ struct TemplateEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var state: TemplateEditorState
     @State private var prompt: Prompt?
+    @State private var previewID = UUID()
 
     private enum Prompt {
         case discard, delete, saveError, defaultError, deleteError
@@ -41,6 +42,7 @@ struct TemplateEditorView: View {
 
     var body: some View {
         @Bindable var state = state
+        let presetWarning = self.presetWarning
 
         VStack(spacing: 0) {
             Text("templates.editor.title \(state.original.template.name)")
@@ -113,12 +115,22 @@ struct TemplateEditorView: View {
                 .padding(.top, 4)
 
                 row("templates.soundfont") {
-                    Picker("templates.soundfont", selection: .constant("builtin:dls")) {
-                        Text("templates.soundfont.dls").tag("builtin:dls")
+                    soundFontMenu(warning: presetWarning)
+                    if presetWarning == .missingFile {
+                        warning("templates.soundfont.fallback")
                     }
-                    .labelsHidden()
                 }
-                row("templates.preset") { presetMenu }
+                row("templates.preset") {
+                    presetMenu(warning: presetWarning)
+                    if presetWarning == .loadFailed {
+                        warning("templates.preset.load_failed")
+                    }
+                    if preview?.isSessionActive == true {
+                        Label("templates.preview.session_disabled", systemImage: "info.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 18)
@@ -130,6 +142,7 @@ struct TemplateEditorView: View {
         }
         .frame(width: 520)
         .interactiveDismissDisabled()
+        .onDisappear { preview?.close(editor: previewID) }
         .onExitCommand(perform: requestClose)
         .background(TemplateSheetCloseObserver(onClose: requestClose))
         .alert(Text(prompt?.title ?? ""), isPresented: Binding(
@@ -139,7 +152,7 @@ struct TemplateEditorView: View {
             switch prompt {
             case .discard:
                 Button("templates.keep_editing", role: .cancel) {}
-                Button("templates.discard", role: .destructive) { dismiss() }
+                Button("templates.discard", role: .destructive, action: closeEditor)
             case .delete:
                 Button("templates.cancel", role: .cancel) {}
                 Button("templates.delete", role: .destructive, action: deleteTemplate)
@@ -156,31 +169,123 @@ struct TemplateEditorView: View {
         }
     }
 
-    private var presetMenu: some View {
-        let preset = state.draft.template.tracks.first?.preset
+    private var preview: TemplatePresetPreview? { AppServices.editorPreview }
+
+    private var fonts: [StudioSoundFont] { preview?.fonts.fonts ?? [.dls] }
+
+    private var selectedFont: StudioSoundFont? {
+        fonts.first { $0.id == state.draft.preset?.fontId }
+    }
+
+    private var presetWarning: TemplatePresetMenu.Warning? {
+        guard let preset = state.draft.preset else { return nil }
+        let resolution = preview?.fonts.resolve(preset) ?? SoundFontPresetResolver.resolve(preset, fonts: fonts)
+        return TemplatePresetMenu.warning(resolution: resolution.status,
+                                          preview: preview?.result(for: preset, editor: previewID))
+    }
+
+    private func soundFontMenu(warning: TemplatePresetMenu.Warning?) -> some View {
+        let id = state.draft.preset?.fontId ?? StudioSoundFont.dlsID
+        let title = warning == .missingFile
+            ? String(localized: "templates.soundfont.missing \(id)")
+            : selectedFont?.displayName ?? id
         return Menu {
-            ForEach(InstrumentList.categories, id: \.self) { category in
-                Menu(InstrumentList.localizedCategory(category)) {
-                    ForEach(InstrumentList.instruments(in: category)) { instrument in
-                        Button {
-                            selectPreset(instrument)
-                        } label: {
-                            if preset?.program == instrument.id {
-                                Label(instrument.name, systemImage: "checkmark")
-                            } else {
-                                Text(instrument.name)
+            ForEach(fonts, id: \.path) { font in
+                Button {
+                    guard font.id != id, let preset = TemplatePresetMenu.firstPreset(in: font) else { return }
+                    selectPreset(preset)
+                } label: {
+                    if font.id == id, warning != .missingFile {
+                        Label(font.displayName, systemImage: "checkmark")
+                            .labelStyle(.titleAndIcon)
+                    } else {
+                        Text(font.displayName)
+                    }
+                }
+                .disabled(font.presets.isEmpty)
+            }
+        } label: {
+            Text(title).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .menuStyle(.borderedButton)
+        .menuIndicator(.visible)
+        .menuOrder(.fixed)
+        .accessibilityLabel(Text("templates.soundfont"))
+        .accessibilityValue(Text(title))
+    }
+
+    @ViewBuilder
+    private func presetMenu(warning: TemplatePresetMenu.Warning?) -> some View {
+        let name = state.draft.preset?.name ?? ""
+        if let selectedFont, warning != .missingFile {
+            switch TemplatePresetMenu.make(for: selectedFont) {
+            case .single(let entry):
+                inactivePreset(entry.reference.name)
+            case .gm(let categories, let additionalBanks):
+                presetPopup(name) {
+                    ForEach(categories, id: \.name) { category in
+                        Menu(InstrumentList.localizedCategory(category.name)) {
+                            presetEntries(category.entries)
+                        }
+                    }
+                    if !additionalBanks.isEmpty {
+                        Menu("templates.preset.additional_banks") {
+                            ForEach(additionalBanks, id: \.number) { bank in
+                                Menu("templates.preset.bank \(bank.number)") {
+                                    presetEntries(bank.entries)
+                                }
+                            }
+                        }
+                    }
+                }
+            case .banks(let banks):
+                if banks.isEmpty {
+                    inactivePreset(name)
+                } else {
+                    presetPopup(name) {
+                        ForEach(banks, id: \.number) { bank in
+                            Section("templates.preset.bank \(bank.number)") {
+                                presetEntries(bank.entries, showNumber: true)
                             }
                         }
                     }
                 }
             }
-        } label: {
-            Text(preset?.name ?? "").frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            inactivePreset(name)
+        }
+    }
+
+    private func inactivePreset(_ name: String) -> some View {
+        Text(name)
+            .foregroundStyle(.secondary)
+            .padding(.vertical, 3)
+            .accessibilityLabel(Text("templates.preset"))
+            .accessibilityValue(Text(name))
+    }
+
+    private func presetPopup<Content: View>(_ name: String, @ViewBuilder content: () -> Content) -> some View {
+        Menu(content: content) {
+            Text(name).frame(maxWidth: .infinity, alignment: .leading)
         }
         .menuStyle(.borderedButton)
         .menuIndicator(.visible)
+        .menuOrder(.fixed)
         .accessibilityLabel(Text("templates.preset"))
-        .accessibilityValue(Text(preset?.name ?? ""))
+        .accessibilityValue(Text(name))
+    }
+
+    private func presetEntries(_ entries: [TemplatePresetMenu.Entry], showNumber: Bool = false) -> some View {
+        ForEach(entries.indices, id: \.self) { index in
+            let entry = entries[index]
+            let selected = state.draft.preset.map {
+                $0.bank == entry.reference.bank && $0.program == entry.reference.program
+            } ?? false
+            Toggle(isOn: Binding(get: { selected }, set: { _ in selectPreset(entry.reference) })) {
+                Text(entry.reference.name)
+                if showNumber { Text(entry.number) }
+            }
+        }
     }
 
     private var buttons: some View {
@@ -223,11 +328,14 @@ struct TemplateEditorView: View {
             .foregroundStyle(.orange)
     }
 
-    private func selectPreset(_ instrument: Instrument) {
-        guard !state.draft.template.tracks.isEmpty else { return }
-        state.draft.template.tracks[0].preset = PresetRef(
-            fontId: "builtin:dls", bank: 0, program: instrument.id, name: instrument.name
-        )
+    private func selectPreset(_ preset: PresetRef) {
+        state.draft.selectPreset(preset)
+        preview?.select(preset, editor: previewID)
+    }
+
+    private func closeEditor() {
+        preview?.close(editor: previewID)
+        dismiss()
     }
 
     private func requestClose() {
@@ -235,7 +343,7 @@ struct TemplateEditorView: View {
         if state.hasChanges {
             prompt = .discard
         } else {
-            dismiss()
+            closeEditor()
         }
     }
 
@@ -243,7 +351,11 @@ struct TemplateEditorView: View {
         guard let template = state.draft.validatedTemplate(in: manager.templates) else { return }
         let shouldBecomeDefault = template.isDefault && !isDefault
         do {
-            try manager.save(template)
+            if let preview {
+                try preview.save { try manager.save(template) }
+            } else {
+                try manager.save(template)
+            }
         } catch {
             prompt = .saveError
             return
@@ -259,14 +371,14 @@ struct TemplateEditorView: View {
                 return
             }
         }
-        dismiss()
+        closeEditor()
     }
 
     private func deleteTemplate() {
         guard let storedTemplate, !storedTemplate.isDefault else { return }
         do {
             try manager.delete(storedTemplate.id)
-            dismiss()
+            closeEditor()
         } catch {
             // SwiftUI dismisses the confirmation alert after its action completes.
             DispatchQueue.main.async { prompt = .deleteError }

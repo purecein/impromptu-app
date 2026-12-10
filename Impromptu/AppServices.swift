@@ -8,9 +8,10 @@ final class AppServices: ObservableObject {
     let audioEngine  = AudioEngine()
     let settings     = SettingsStore()
     let midiPlayer   = MIDIPlayer()
-    let sfDownloader = SoundFontDownloadManager()
     let templateManager: TemplateManager
     let soundFontManager: SoundFontManager
+    // Both editor entry points use the single app-owned live sampler.
+    @MainActor private(set) static weak var editorPreview: TemplatePresetPreview?
 
     let recordingStore: RecordingStore
 
@@ -21,10 +22,13 @@ final class AppServices: ObservableObject {
         let (templates, soundFonts, store) = MainActor.assumeIsolated { [settings, audioEngine] in
             let templates = TemplateManager()
             let soundFonts = SoundFontManager()
+            let preview = TemplatePresetPreview(fonts: soundFonts, load: audioEngine.applyLivePreset)
             let store = RecordingStore(templateManager: templates, settings: settings,
                                        resolvePreset: soundFonts.resolve,
-                                       applyLivePreset: audioEngine.applyLivePreset,
+                                       applyLivePreset: preview.applyCanonical,
                                        setMetronomeGrid: audioEngine.metronome.setGrid)
+            preview.attach(to: store)
+            Self.editorPreview = preview
             // The output restart keeps the attached sampler. Let an armed or active take keep its preset.
             audioEngine.onOutputDeviceRestart = { [weak store] in store?.refreshLivePreset() }
             audioEngine.onSoundFontSettingsAppeared = { [weak soundFonts] in soundFonts?.rescan() }
@@ -44,16 +48,6 @@ final class AppServices: ObservableObject {
         settings.$metronomeVolume
             .sink { [metronome = audioEngine.metronome] in metronome.setVolume($0) }
             .store(in: &cancellables)
-
-        // 다운로드 완료 → 사운드폰트 목록 재검색
-        sfDownloader.onCompleted = { [weak self] _ in
-            self?.audioEngine.refreshSoundFonts()
-        }
-
-        // 삭제 완료 → v1 목록 재검색 (Phase 10 제거 대상)
-        sfDownloader.onDeleted = { [weak self] _ in
-            self?.audioEngine.refreshSoundFonts()
-        }
 
         midiManager.onMIDIEvent = { [weak store, audioEngine] event, hostTime, sourceName in
             store?.receiveMIDI(event, hostTime: hostTime, source: sourceName, play: audioEngine.handle)
@@ -75,8 +69,7 @@ final class AppServices: ObservableObject {
         [midiManager.objectWillChange.eraseToAnyPublisher(),
          audioEngine.objectWillChange.eraseToAnyPublisher(),
          settings.objectWillChange.eraseToAnyPublisher(),
-         midiPlayer.objectWillChange.eraseToAnyPublisher(),
-         sfDownloader.objectWillChange.eraseToAnyPublisher()
+         midiPlayer.objectWillChange.eraseToAnyPublisher()
         ].forEach { pub in
             pub.sink { [weak self] _ in self?.objectWillChange.send() }
                .store(in: &cancellables)

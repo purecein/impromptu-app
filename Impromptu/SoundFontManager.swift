@@ -14,7 +14,16 @@ struct StudioSoundFont: Identifiable, Equatable, Sendable {
     let displayName: String
     let path: URL?
     let presets: [SoundFontPreset]
+    let fileSize: Int?
     var source: Source { path == nil ? .builtin : .folder }
+
+    init(id: String, displayName: String, path: URL?, presets: [SoundFontPreset], fileSize: Int? = nil) {
+        self.id = id
+        self.displayName = displayName
+        self.path = path
+        self.presets = presets
+        self.fileSize = fileSize
+    }
 
     var isGMLayout: Bool {
         Set(presets.lazy.filter { $0.bank == 0 }.map(\.program)).count == 128
@@ -32,7 +41,11 @@ struct StudioSoundFont: Identifiable, Equatable, Sendable {
 final class SoundFontManager {
     private(set) var fonts: [StudioSoundFont] = [.dls]
     private(set) var unreadableFileCount = 0
+    private(set) var folder: URL
+    private(set) var isFolderMissing = false
+    private(set) var isScanning = false
 
+    private static let folderKey = "soundFontFolder"
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let defaultFolder: URL
     @ObservationIgnored private var unreadableFiles: [URL] = []
@@ -41,25 +54,33 @@ final class SoundFontManager {
 
     init(defaults: UserDefaults = .standard, defaultFolder: URL? = nil) {
         self.defaults = defaults
-        self.defaultFolder = defaultFolder ?? FileManager.default.homeDirectoryForCurrentUser
+        let directory = defaultFolder ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Impromptu/SoundFonts", isDirectory: true)
+        self.defaultFolder = directory
+        self.folder = Self.configuredFolder(in: defaults) ?? directory
     }
 
-    var folder: URL {
-        configuredFolder ?? defaultFolder
+    @discardableResult
+    func changeFolder(to url: URL) -> Task<Void, Never> {
+        defaults.set(url.path, forKey: Self.folderKey)
+        return rescan()
     }
 
-    private var configuredFolder: URL? {
-        guard let path = defaults.string(forKey: "soundFontFolder"), !path.isEmpty else { return nil }
+    private static func configuredFolder(in defaults: UserDefaults) -> URL? {
+        guard let path = defaults.string(forKey: folderKey), !path.isEmpty else { return nil }
         return URL(fileURLWithPath: path, isDirectory: true)
     }
 
     @discardableResult
     func rescan() -> Task<Void, Never> {
         scanTask?.cancel()
-        let configured = configuredFolder
-        let directory = configured ?? defaultFolder
-        let createDefault = configured == nil || directory.standardizedFileURL == defaultFolder.standardizedFileURL
+        let directory = Self.configuredFolder(in: defaults) ?? defaultFolder
+        let createDefault = directory.standardizedFileURL.path == defaultFolder.standardizedFileURL.path
+        if folder != directory {
+            folder = directory
+            isFolderMissing = false
+        }
+        isScanning = true
         let task = Task { [weak self] in
             let worker = Task.detached(priority: .utility) {
                 Self.scan(directory, createDefault: createDefault)
@@ -73,7 +94,9 @@ final class SoundFontManager {
             fonts = [.dls] + result.fonts
             unreadableFiles = result.unreadable
             unreadableFileCount = result.unreadable.count
+            isFolderMissing = result.folderMissing
             scanTask = nil
+            isScanning = false
             onScanCompleted?()
         }
         scanTask = task
@@ -91,13 +114,18 @@ final class SoundFontManager {
     }
 
     private nonisolated static func scan(_ directory: URL, createDefault: Bool)
-        -> (fonts: [StudioSoundFont], unreadable: [URL])
+        -> (fonts: [StudioSoundFont], unreadable: [URL], folderMissing: Bool)
     {
         let files = FileManager.default
-        if createDefault {
+        var isDirectory: ObjCBool = false
+        if !files.fileExists(atPath: directory.path, isDirectory: &isDirectory),
+           createDefault, !Task.isCancelled {
             try? files.createDirectory(at: directory, withIntermediateDirectories: true)
         }
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey]
+        guard files.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            return ([], [], true)
+        }
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .fileSizeKey]
         let entries = (try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys))) ?? []
         var fonts: [StudioSoundFont] = []
         var unreadable: [URL] = []
@@ -117,13 +145,14 @@ final class SoundFontManager {
                 let presets = parsed.sorted {
                     ($0.bank, $0.program) < ($1.bank, $1.program)
                 }
-                fonts.append(StudioSoundFont(id: id, displayName: id, path: url, presets: presets))
+                fonts.append(StudioSoundFont(id: id, displayName: id, path: url, presets: presets,
+                                             fileSize: values.fileSize))
             } catch is CancellationError {
                 break
             } catch {
                 unreadable.append(url)
             }
         }
-        return (fonts, unreadable)
+        return (fonts, unreadable, false)
     }
 }

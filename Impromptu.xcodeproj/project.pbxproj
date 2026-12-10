@@ -24,10 +24,8 @@
 		A1000001000000000000E6FF /* InstrumentList.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E600 /* InstrumentList.swift */; };
 		A1000001000000000000E700 /* MIDIFileReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E601 /* MIDIFileReader.swift */; };
 		A1000001000000000000E701 /* MIDIPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E602 /* MIDIPlayer.swift */; };
-		A1000001000000000000E702 /* SoundFont.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E603 /* SoundFont.swift */; };
 		A1000001000000000000E703 /* SettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E604 /* SettingsStore.swift */; };
 		A1000001000000000000E704 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E605 /* SettingsView.swift */; };
-		A1000001000000000000E705 /* SoundFontDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E606 /* SoundFontDownloader.swift */; };
 		A1000001000000000000E706 /* ScoreRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E607 /* ScoreRenderer.swift */; };
 		A1000001000000000000E707 /* ScoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E608 /* ScoreView.swift */; };
 		A1000001000000000000E708 /* ScoreWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E609 /* ScoreWindow.swift */; };
@@ -47,12 +45,16 @@
 		A1000001000000000000EA0C /* CurrentSessionCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA1E /* CurrentSessionCard.swift */; };
 		A1000001000000000000EA0D /* MetronomeGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA1F /* MetronomeGrid.swift */; };
 		A1000001000000000000EA0E /* Metronome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000EA22 /* Metronome.swift */; };
-		AABBCCDD00110011AABBCCEE /* vexflow.js in Resources */ = {isa = PBXBuildFile; fileRef = AABBCCDD00110011AABBCCDD /* vexflow.js */; };
 		A1000001000000000000F901 /* SoundFontManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F911 /* SoundFontManager.swift */; };
 		A1000001000000000000F902 /* SF2PresetParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F912 /* SF2PresetParser.swift */; };
 		A1000001000000000000F903 /* SoundFontPresetResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F913 /* SoundFontPresetResolver.swift */; };
 		A1000001000000000000F904 /* SoundFontMIDIMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F914 /* SoundFontMIDIMetadata.swift */; };
 		A1000001000000000000F905 /* SoundFontTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F915 /* SoundFontTests.swift */; };
+		A1000001000000000000F907 /* SoundFontSites.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F917 /* SoundFontSites.swift */; };
+		A1000001000000000000F908 /* SoundFontSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F918 /* SoundFontSettingsView.swift */; };
+		A1000001000000000000FA01 /* TemplatePresetMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FA11 /* TemplatePresetMenu.swift */; };
+		A1000001000000000000FA02 /* TemplatePresetPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FA12 /* TemplatePresetPreview.swift */; };
+		AABBCCDD00110011AABBCCEE /* vexflow.js in Resources */ = {isa = PBXBuildFile; fileRef = AABBCCDD00110011AABBCCDD /* vexflow.js */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -85,10 +87,8 @@
 		A1000001000000000000E600 /* InstrumentList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstrumentList.swift; sourceTree = "<group>"; };
 		A1000001000000000000E601 /* MIDIFileReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MIDIFileReader.swift; sourceTree = "<group>"; };
 		A1000001000000000000E602 /* MIDIPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MIDIPlayer.swift; sourceTree = "<group>"; };
-		A1000001000000000000E603 /* SoundFont.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFont.swift; sourceTree = "<group>"; };
 		A1000001000000000000E604 /* SettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsStore.swift; sourceTree = "<group>"; };
 		A1000001000000000000E605 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
-		A1000001000000000000E606 /* SoundFontDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFontDownloader.swift; sourceTree = "<group>"; };
 		A1000001000000000000E607 /* ScoreRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoreRenderer.swift; sourceTree = "<group>"; };
 		A1000001000000000000E608 /* ScoreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoreView.swift; sourceTree = "<group>"; };
 		A1000001000000000000E609 /* ScoreWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoreWindow.swift; sourceTree = "<group>"; };
@@ -111,12 +111,16 @@
 		A1000001000000000000EA1E /* CurrentSessionCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CurrentSessionCard.swift; sourceTree = "<group>"; };
 		A1000001000000000000EA1F /* MetronomeGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetronomeGrid.swift; sourceTree = "<group>"; };
 		A1000001000000000000EA22 /* Metronome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Metronome.swift; sourceTree = "<group>"; };
-		AABBCCDD00110011AABBCCDD /* vexflow.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = vexflow.js; sourceTree = "<group>"; };
 		A1000001000000000000F911 /* SoundFontManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFontManager.swift; sourceTree = "<group>"; };
 		A1000001000000000000F912 /* SF2PresetParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SF2PresetParser.swift; sourceTree = "<group>"; };
 		A1000001000000000000F913 /* SoundFontPresetResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFontPresetResolver.swift; sourceTree = "<group>"; };
 		A1000001000000000000F914 /* SoundFontMIDIMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFontMIDIMetadata.swift; sourceTree = "<group>"; };
 		A1000001000000000000F915 /* SoundFontTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFontTests.swift; sourceTree = "<group>"; };
+		A1000001000000000000F917 /* SoundFontSites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFontSites.swift; sourceTree = "<group>"; };
+		A1000001000000000000F918 /* SoundFontSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFontSettingsView.swift; sourceTree = "<group>"; };
+		A1000001000000000000FA11 /* TemplatePresetMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplatePresetMenu.swift; sourceTree = "<group>"; };
+		A1000001000000000000FA12 /* TemplatePresetPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplatePresetPreview.swift; sourceTree = "<group>"; };
+		AABBCCDD00110011AABBCCDD /* vexflow.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = vexflow.js; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -165,6 +169,8 @@
 				A1000001000000000000EA11 /* Template.swift */,
 				A1000001000000000000EA12 /* TemplateManager.swift */,
 				A1000001000000000000EA16 /* TemplateDraft.swift */,
+				A1000001000000000000FA11 /* TemplatePresetMenu.swift */,
+				A1000001000000000000FA12 /* TemplatePresetPreview.swift */,
 				A1000001000000000000EA17 /* TemplateSettingsView.swift */,
 				A1000001000000000000EA18 /* TemplateEditorView.swift */,
 				A1000001000000000000E5F9 /* TimedMIDIEvent.swift */,
@@ -184,10 +190,10 @@
 				A1000001000000000000E600 /* InstrumentList.swift */,
 				A1000001000000000000E601 /* MIDIFileReader.swift */,
 				A1000001000000000000E602 /* MIDIPlayer.swift */,
-				A1000001000000000000E603 /* SoundFont.swift */,
 				A1000001000000000000E604 /* SettingsStore.swift */,
 				A1000001000000000000E605 /* SettingsView.swift */,
-				A1000001000000000000E606 /* SoundFontDownloader.swift */,
+				A1000001000000000000F918 /* SoundFontSettingsView.swift */,
+				A1000001000000000000F917 /* SoundFontSites.swift */,
 				A1000001000000000000E607 /* ScoreRenderer.swift */,
 				A1000001000000000000E608 /* ScoreView.swift */,
 				A1000001000000000000E609 /* ScoreWindow.swift */,
@@ -323,6 +329,8 @@
 				A1000001000000000000EA01 /* Template.swift in Sources */,
 				A1000001000000000000EA02 /* TemplateManager.swift in Sources */,
 				A1000001000000000000EA04 /* TemplateDraft.swift in Sources */,
+				A1000001000000000000FA01 /* TemplatePresetMenu.swift in Sources */,
+				A1000001000000000000FA02 /* TemplatePresetPreview.swift in Sources */,
 				A1000001000000000000EA05 /* TemplateSettingsView.swift in Sources */,
 				A1000001000000000000EA06 /* TemplateEditorView.swift in Sources */,
 				A1000001000000000000E6F8 /* TimedMIDIEvent.swift in Sources */,
@@ -342,10 +350,10 @@
 				A1000001000000000000E6FF /* InstrumentList.swift in Sources */,
 				A1000001000000000000E700 /* MIDIFileReader.swift in Sources */,
 				A1000001000000000000E701 /* MIDIPlayer.swift in Sources */,
-				A1000001000000000000E702 /* SoundFont.swift in Sources */,
 				A1000001000000000000E703 /* SettingsStore.swift in Sources */,
 				A1000001000000000000E704 /* SettingsView.swift in Sources */,
-				A1000001000000000000E705 /* SoundFontDownloader.swift in Sources */,
+				A1000001000000000000F908 /* SoundFontSettingsView.swift in Sources */,
+				A1000001000000000000F907 /* SoundFontSites.swift in Sources */,
 				A1000001000000000000E706 /* ScoreRenderer.swift in Sources */,
 				A1000001000000000000E707 /* ScoreView.swift in Sources */,
 				A1000001000000000000E708 /* ScoreWindow.swift in Sources */,
