@@ -211,6 +211,7 @@
 "score.empty"                    = "저장된 파일 없음";
 "score.export.converting"        = "변환 중…";
 "score.export.button"            = "PDF 내보내기";
+"score.export.musicxml"          = "MusicXML 내보내기";
 /* %@ = 오류 설명 */
 "score.export.error.convert"     = "PDF 변환 실패: %@";
 "score.export.error.save"        = "저장 실패: %@";

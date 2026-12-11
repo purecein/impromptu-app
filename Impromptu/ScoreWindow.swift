@@ -134,7 +134,7 @@ private final class ScoreWindowController: NSWindowController, NSWindowDelegate,
 // MARK: - ScoreWindowContent
 
 /// 악보 창 내부 SwiftUI 뷰.
-/// 상단: 파일명 + BPM + 악기명 / 중앙: ScoreView / 하단: [PDF 내보내기] [닫기]
+/// 상단: 파일명 + BPM + 악기명 / 중앙: ScoreView / 하단: 내보내기와 닫기
 struct ScoreWindowContent: View {
     enum Source {
         case live(LiveScoreWindowFrame)
@@ -159,12 +159,15 @@ struct ScoreWindowContent: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        let fileURL: URL?
+        if case .file(let item) = source { fileURL = item.savedURLs.first } else { fileURL = nil }
+        let file = fileURL.flatMap { try? MIDIFileReader.parse(url: $0) }
+        return VStack(spacing: 0) {
             headerRow
             Divider()
-            scoreArea
+            scoreArea(file: file, hasFileURL: fileURL != nil)
             Divider()
-            footerRow
+            footerRow(file: file, fileURL: fileURL)
         }
         .frame(minWidth: 600, minHeight: 262)
         .background(Color(nsColor: .windowBackgroundColor))
@@ -202,14 +205,16 @@ struct ScoreWindowContent: View {
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
-    private var scoreArea: some View {
+    private func scoreArea(file: MIDIParseResult?, hasFileURL: Bool) -> some View {
         Group {
             switch source {
             case .live(.playing(let json, _)), .live(.finished(let json, _, _)):
                 LiveScoreWindowWebView(json: json, finalFrameID: holder.finalFrameID, onWebViewCreated: webViewCreated)
-            case .file(let item):
-                if let url = item.savedURLs.first {
-                    ScoreView(url: url, onWebViewCreated: webViewCreated)
+            case .file:
+                if hasFileURL {
+                    ScoreView(events: file?.tickEvents ?? [], bpm: file?.bpm ?? 120,
+                              timeSignature: file?.timeSignature ?? MIDIFileWriter.commonTime,
+                              onWebViewCreated: webViewCreated)
                 } else {
                     Text("score.empty").foregroundStyle(.secondary)
                 }
@@ -222,11 +227,14 @@ struct ScoreWindowContent: View {
         DispatchQueue.main.async { [weak webView, weak holder] in holder?.webView = webView }
     }
 
-    private var footerRow: some View {
+    private func footerRow(file: MIDIParseResult?, fileURL: URL?) -> some View {
         HStack(spacing: 10) {
             ScorePDFExportButton(item: item?.isSaved == true ? item : nil, holder: holder,
                                  savedFrameID: holder.finalFrameID)
                 .id(holder.finalFrameID)
+            if case .file = source {
+                ScoreMusicXMLExportButton(file: file, fileURL: fileURL, holder: holder)
+            }
 
             Spacer()
 
@@ -236,6 +244,54 @@ struct ScoreWindowContent: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(Color(nsColor: .controlBackgroundColor))
+    }
+}
+
+private struct ScoreMusicXMLExportButton: View {
+    let file: MIDIParseResult?
+    let fileURL: URL?
+    let holder: ScoreWebViewHolder
+
+    @State private var exportError: String?
+
+    var body: some View {
+        Button {
+            exportMusicXML()
+        } label: {
+            Label("score.export.musicxml", systemImage: "arrow.down.document")
+        }
+        .buttonStyle(.bordered)
+        .disabled(file == nil || fileURL == nil)
+        .alert(Text("score.export.musicxml"), isPresented: Binding(
+            get: { exportError != nil },
+            set: { if !$0 { exportError = nil } }
+        )) {
+            Button("score.button.close", role: .cancel) {}
+        } message: {
+            Text(verbatim: exportError ?? "")
+        }
+    }
+
+    private func exportMusicXML() {
+        guard let file, let fileURL, let window = holder.window,
+              let type = UTType(filenameExtension: "musicxml") else { return }
+        let stem = fileURL.deletingPathExtension().lastPathComponent
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [type]
+        panel.allowsOtherFileTypes = false
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "\(stem).musicxml"
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url else { return }
+            let score = ScoreRenderer.quantizedScore(events: file.tickEvents, bpm: file.bpm,
+                                                     timeSignature: file.timeSignature)
+            let xml = MusicXMLWriter.xml(for: score, title: stem)
+            do {
+                try Data(xml.utf8).write(to: url, options: .atomic)
+            } catch {
+                exportError = String(format: String(localized: "score.export.error.save"), error.localizedDescription)
+            }
+        }
     }
 }
 

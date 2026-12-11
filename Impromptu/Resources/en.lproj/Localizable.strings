@@ -211,6 +211,7 @@
 "score.empty"                    = "No saved file";
 "score.export.converting"        = "Converting…";
 "score.export.button"            = "Export PDF";
+"score.export.musicxml"          = "Export MusicXML";
 /* %@ = error description */
 "score.export.error.convert"     = "PDF conversion failed: %@";
 "score.export.error.save"        = "Save failed: %@";

@@ -35,12 +35,12 @@ enum ScoreRenderer {
     /// 사람이 연주한 화음의 타이밍 차이를 흡수하되, 빠른 패시지 음표(≥120 ticks)와 구분.
     private static let chordThresholdTicks: UInt32 = 30
 
-    private static let ppqn:             UInt32 = 480
+    static let ppqn:                     UInt32 = 480
     private static let quantizeGridTicks: UInt32 = 120   // 16th note
 
     // MARK: - Duration table
 
-    private struct Dur {
+    struct Dur {
         let ticks: UInt32
         let base:  String   // VexFlow 기본 문자열: "w","h","q","8","16"
         let dots:  Int      // 0 또는 1
@@ -83,11 +83,25 @@ enum ScoreRenderer {
 
     // MARK: - Public API
 
+    struct QuantizedScore {
+        let bpm: Int
+        let timeSignature: TimeSignature
+        let measures: [[BeatSlot]]
+    }
+
     /// TickedMIDIEvent 배열과 BPM으로 VexFlow JSON 문자열 반환.
     /// 파싱/인코딩 실패 시 빈 measures JSON 반환.
     static func buildJSON(
         events: [TickedMIDIEvent], bpm: Int, timeSignature input: TimeSignature = MIDIFileWriter.commonTime
     ) -> String {
+        let score = quantizedScore(events: events, bpm: bpm, timeSignature: input)
+        return encode(ScoreJSON(bpm: score.bpm, timeSignature: score.timeSignature,
+                                measures: score.measures.map(encodeMeasure)))
+    }
+
+    static func quantizedScore(
+        events: [TickedMIDIEvent], bpm: Int, timeSignature input: TimeSignature
+    ) -> QuantizedScore {
         let timeSignature = input.normalizedForScore
         let ticksPerMeasure = measureTicks(timeSignature)
         let raw      = extractNotes(from: events)
@@ -95,7 +109,7 @@ enum ScoreRenderer {
         let qChords  = quantizeGroups(chords)       // 그룹 단위 양자화
         let measures = buildMeasures(from: qChords, ticksPerMeasure: ticksPerMeasure)
 
-        return encode(ScoreJSON(bpm: bpm, timeSignature: timeSignature, measures: measures.map(encodeMeasure)))
+        return QuantizedScore(bpm: bpm, timeSignature: timeSignature, measures: measures)
     }
 
     private static func encode(_ scoreObj: ScoreJSON) -> String {
@@ -198,7 +212,11 @@ enum ScoreRenderer {
     /// remaining 이하에서 가장 큰 Dur 반환 (greedy 쉼표 채우기용)
     private static func largestFitting(_ remaining: UInt32) -> Dur {
         // remaining이 최소 grid(120)보다 작으면 16분음표로 고정 후 호출측에서 guard 처리
-        table.first(where: { $0.ticks <= remaining }) ?? table.last!
+        duration(atMost: remaining) ?? table.last!
+    }
+
+    static func duration(atMost ticks: UInt32) -> Dur? {
+        table.first { $0.ticks <= ticks }
     }
 
     private struct QuantizedGroup {
@@ -291,10 +309,12 @@ enum ScoreRenderer {
 
     // MARK: - Step 4: Measure splitting + rest filling
 
-    private struct BeatSlot {
+    struct BeatSlot {
         let dur:       Dur
         let midiNotes: [UInt8]  // 비어 있으면 쉼표
         var pending = false
+        // Preserve the quantized span for export. The screen still draws dur.
+        var quantizedSpan: Range<UInt64>? = nil
     }
 
     private static func buildMeasures(
@@ -302,13 +322,13 @@ enum ScoreRenderer {
     ) -> [[BeatSlot]] {
         guard !groups.isEmpty else { return [] }
 
-        let maxEnd      = groups.map { $0.start + $0.dur }.max() ?? 0
-        let numMeasures = max(1, Int((UInt64(maxEnd) + UInt64(ticksPerMeasure) - 1) / UInt64(ticksPerMeasure)))
+        let maxEnd      = groups.map { UInt64($0.start) + UInt64($0.dur) }.max() ?? 0
+        let numMeasures = max(1, Int((maxEnd + UInt64(ticksPerMeasure) - 1) / UInt64(ticksPerMeasure)))
         var measures: [[BeatSlot]] = []
         var nextGroup = groups.startIndex
 
         for m in 0..<numMeasures {
-            let mStart = UInt32(m) * ticksPerMeasure
+            let mStart = UInt32(clamping: UInt64(m) * UInt64(ticksPerMeasure))
             let mEnd   = UInt32(clamping: UInt64(mStart) + UInt64(ticksPerMeasure))
 
             var slots:  [BeatSlot] = []
@@ -331,8 +351,10 @@ enum ScoreRenderer {
                 let proposed  = nearestDur(min(g.dur, remaining))
                 let chosen    = proposed.ticks <= remaining ? proposed : largestFitting(remaining)
 
-                slots.append(BeatSlot(dur: chosen, midiNotes: g.notes.sorted()))
-                cursor = g.start + chosen.ticks
+                let start = UInt64(g.start)
+                slots.append(BeatSlot(dur: chosen, midiNotes: g.notes.sorted(),
+                                      quantizedSpan: start..<(start + UInt64(g.dur))))
+                cursor = UInt32(clamping: start + UInt64(chosen.ticks))
             }
 
             // 소절 끝 쉼표
@@ -369,15 +391,20 @@ enum ScoreRenderer {
     // VexFlow 저수준 API에서 key 이름은 반음계적 staff 위치를 결정하고,
     // Accidental 모디파이어는 임시표 기호를 화면에 표시한다. 둘 다 필요.
     // 예: C#4 → key="c#/4" + addModifier(Accidental('#'))
-    private static let pcInfo: [(name: String, acc: String?)] = [
-        ("c",  nil), ("c#", "#"), ("d",  nil), ("d#", "#"), ("e",  nil),
-        ("f",  nil), ("f#", "#"), ("g",  nil), ("g#", "#"), ("a",  nil), ("a#", "#"), ("b",  nil)
+    private static let pcInfo: [(step: String, acc: String?)] = [
+        ("c", nil), ("c", "#"), ("d", nil), ("d", "#"), ("e", nil),
+        ("f", nil), ("f", "#"), ("g", nil), ("g", "#"), ("a", nil), ("a", "#"), ("b", nil)
     ]
 
-    private static func vfKey(_ midi: UInt8) -> (key: String, acc: String?) {
-        let pc     = Int(midi) % 12
+    static func pitch(_ midi: UInt8) -> (step: String, acc: String?, octave: Int) {
+        let spelling = pcInfo[Int(midi) % 12]
         let octave = Int(midi) / 12 - 1
-        return ("\(pcInfo[pc].name)/\(octave)", pcInfo[pc].acc)
+        return (spelling.step, spelling.acc, octave)
+    }
+
+    private static func vfKey(_ midi: UInt8) -> (key: String, acc: String?) {
+        let pitch = pitch(midi)
+        return ("\(pitch.step)\(pitch.acc ?? "")/\(pitch.octave)", pitch.acc)
     }
 
     // MARK: - Step 6: Encode to ScoreJSON.Measure
