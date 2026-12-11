@@ -13,6 +13,8 @@ struct MIDIParseResult {
     let trackRange: Range<Int>
     // Status through payload, excluding the preceding delta.
     let firstTimeSignatureRange: Range<Int>?
+    let firstTimeSignaturePayload: Range<Int>?
+    let tempoPayloads: [Range<Int>]
     let ppqn: UInt16
     let durationSeconds: TimeInterval
     let tickEvents: [TickedMIDIEvent]
@@ -31,6 +33,7 @@ enum MIDIFileReader {
         case invalidHeader
         case unsupportedFormat
         case truncated
+        case invalidEvent
     }
 
     // MARK: - Public API
@@ -40,7 +43,7 @@ enum MIDIFileReader {
         return try parse(data: data)
     }
 
-    static func parse(data: Data) throws -> MIDIParseResult {
+    static func parse(data: Data, forEditing: Bool = false) throws -> MIDIParseResult {
         var pos = 0
 
         // ── MThd ─────────────────────────────────────────────────────────────
@@ -52,11 +55,14 @@ enum MIDIFileReader {
         let headerLen = readU32(data, at: pos); pos += 4
         guard headerLen >= 6 else { throw ParseError.invalidHeader }
         let format = readU16(data, at: pos); pos += 2
-        _ = readU16(data, at: pos);           pos += 2   // nTracks
+        let trackCount = readU16(data, at: pos); pos += 2
         let ppqn   = readU16(data, at: pos);  pos += 2
         pos += Int(headerLen) - 6             // skip extra header bytes
 
-        guard format == 0 else { throw ParseError.unsupportedFormat }
+        guard format == 0,
+              !forEditing || (trackCount == 1 && (1...0x7FFF).contains(ppqn)) else {
+            throw ParseError.unsupportedFormat
+        }
 
         // ── MTrk ─────────────────────────────────────────────────────────────
         guard pos + 8 <= data.count else { throw ParseError.truncated }
@@ -67,7 +73,9 @@ enum MIDIFileReader {
         let trackLen = readU32(data, at: pos); pos += 4
         let trackStart = pos
         let trackEnd = pos + Int(trackLen)
-        guard trackEnd <= data.count else { throw ParseError.truncated }
+        guard trackEnd <= data.count, !forEditing || trackEnd == data.count else {
+            throw ParseError.truncated
+        }
 
         // ── Event loop ───────────────────────────────────────────────────────
         var tickEvents: [TickedMIDIEvent] = []
@@ -79,15 +87,21 @@ enum MIDIFileReader {
         var soundFontTag   = ""
         var timeSignature = MIDIFileWriter.commonTime
         var firstTimeSignatureRange: Range<Int>?
+        var firstTimeSignaturePayload: Range<Int>?
+        var tempoPayloads: [Range<Int>] = []
         var ignoredTimeSignatures = 0
+        var didReadEndOfTrack = false
 
         while pos < trackEnd {
             // VLQ delta time
-            let (delta, p1) = readVLQ(data, at: pos, limit: trackEnd)
+            let (delta, p1) = try readVLQ(data, at: pos, limit: trackEnd, strict: forEditing)
             pos = p1
             absoluteTick &+= delta
 
-            guard pos < trackEnd else { break }
+            guard pos < trackEnd else {
+                if forEditing { throw ParseError.truncated }
+                break
+            }
             var statusByte = data[pos]
 
             if statusByte & 0x80 == 0 {
@@ -95,9 +109,11 @@ enum MIDIFileReader {
                 statusByte = runningStatus
             } else {
                 pos += 1
-                // SysEx / Meta don't update running status
+                // Keep legacy playback tolerant of running status across non-channel events.
                 if statusByte < 0xF0 {
                     runningStatus = statusByte
+                } else if forEditing {
+                    runningStatus = 0
                 }
             }
 
@@ -106,24 +122,41 @@ enum MIDIFileReader {
 
             if statusByte == 0xFF {
                 // ── Meta event ───────────────────────────────────────────────
-                guard pos < trackEnd else { break }
+                guard pos < trackEnd else {
+                    if forEditing { throw ParseError.truncated }
+                    break
+                }
                 let metaStart = pos - 1
                 let metaType = data[pos]; pos += 1
-                let (metaLen, p2) = readVLQ(data, at: pos, limit: trackEnd)
+                let (metaLen, p2) = try readVLQ(data, at: pos, limit: trackEnd, strict: forEditing)
                 pos = p2
                 let metaEnd = pos + Int(metaLen)
+                if forEditing {
+                    guard metaEnd <= trackEnd else { throw ParseError.truncated }
+                    if (metaType == 0x51 && metaLen != 3) || (metaType == 0x58 && metaLen != 4) {
+                        throw ParseError.invalidEvent
+                    }
+                    if metaType == 0x2F {
+                        guard metaLen == 0, pos == metaStart + 3, metaEnd == trackEnd else {
+                            throw ParseError.invalidEvent
+                        }
+                        didReadEndOfTrack = true
+                    }
+                }
                 switch metaType {
                 case 0x51 where metaLen == 3 && metaEnd <= trackEnd:
                     // Tempo
                     tempoMicros = (UInt32(data[pos]) << 16)
                                 | (UInt32(data[pos+1]) << 8)
                                 |  UInt32(data[pos+2])
+                    if forEditing { tempoPayloads.append(pos..<metaEnd) }
                 case 0x58:
                     guard metaEnd <= trackEnd else { throw ParseError.truncated }
                     if firstTimeSignatureRange != nil {
                         ignoredTimeSignatures += 1
                     } else {
                         firstTimeSignatureRange = metaStart..<metaEnd
+                        firstTimeSignaturePayload = pos..<metaEnd
                         if metaLen == 4, data[pos] > 0, data[pos + 1] <= 4 {
                             timeSignature = TimeSignature(numerator: Int(data[pos]),
                                                           denominator: 1 << Int(data[pos + 1]))
@@ -137,7 +170,6 @@ enum MIDIFileReader {
                     // Instrument Name
                     instrumentName = String(bytes: data[pos..<metaEnd], encoding: .utf8) ?? ""
                 case 0x01 where metaEnd <= trackEnd:
-                    // Preserve recognized tag families verbatim for BPM edits.
                     let text = String(bytes: data[pos..<metaEnd], encoding: .utf8) ?? ""
                     if text.hasPrefix("SF2:") || text == "DLS:System" { soundFontTag = text }
                 default:
@@ -147,11 +179,20 @@ enum MIDIFileReader {
 
             } else if statusByte == 0xF0 || statusByte == 0xF7 {
                 // ── SysEx ────────────────────────────────────────────────────
-                let (sysexLen, p2) = readVLQ(data, at: pos, limit: trackEnd)
+                let (sysexLen, p2) = try readVLQ(data, at: pos, limit: trackEnd, strict: forEditing)
                 pos = p2 + Int(sysexLen)
+                if forEditing, pos > trackEnd { throw ParseError.truncated }
 
             } else {
                 // ── Channel messages ─────────────────────────────────────────
+                if forEditing {
+                    guard (0x80..<0xF0).contains(statusByte) else { throw ParseError.invalidEvent }
+                    let length = (msgType == 0xC0 || msgType == 0xD0) ? 1 : 2
+                    guard pos + length <= trackEnd else { throw ParseError.truncated }
+                    guard data[pos..<(pos + length)].allSatisfy({ $0 < 0x80 }) else {
+                        throw ParseError.invalidEvent
+                    }
+                }
                 switch msgType {
                 case 0x80:  // Note Off
                     guard pos + 1 < trackEnd else { pos = trackEnd; break }
@@ -211,6 +252,8 @@ enum MIDIFileReader {
             }
         }
 
+        if forEditing, !didReadEndOfTrack { throw ParseError.invalidEvent }
+
         if ignoredTimeSignatures > 0 {
             logger.notice("Ignored \(ignoredTimeSignatures, privacy: .public) subsequent MIDI time signature events.")
         }
@@ -232,6 +275,8 @@ enum MIDIFileReader {
             timeSignature: timeSignature,
             trackRange: trackStart..<trackEnd,
             firstTimeSignatureRange: firstTimeSignatureRange,
+            firstTimeSignaturePayload: firstTimeSignaturePayload,
+            tempoPayloads: tempoPayloads,
             ppqn: ppqn,
             durationSeconds: durationSeconds,
             tickEvents: tickEvents,
@@ -253,14 +298,16 @@ enum MIDIFileReader {
         (UInt16(data[i]) << 8) | UInt16(data[i+1])
     }
 
-    private static func readVLQ(_ data: Data, at offset: Int, limit: Int) -> (UInt32, Int) {
+    private static func readVLQ(_ data: Data, at offset: Int, limit: Int, strict: Bool) throws -> (UInt32, Int) {
         var value: UInt32 = 0
         var pos = offset
         while pos < limit {
             let byte = data[pos]; pos += 1
             value = (value << 7) | UInt32(byte & 0x7F)
-            if byte & 0x80 == 0 { break }
+            if byte & 0x80 == 0 { return (value, pos) }
+            if strict, pos - offset == 4 { throw ParseError.invalidEvent }
         }
+        if strict { throw ParseError.truncated }
         return (value, pos)
     }
 }

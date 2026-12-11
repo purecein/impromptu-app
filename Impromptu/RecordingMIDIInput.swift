@@ -28,7 +28,8 @@ final class RecordingMIDIInput: @unchecked Sendable {
         case tempoChanged(Int, metronome: MetronomeGrid?)
         case cancelledWaiting(UUID, template: Template)
         case stopped(UUID, template: Template)
-        case learned(SettingsStore.TriggerEvent, SettingsStore.LearningTarget)
+        // A nil trigger cancels this specific request through the same ordered main-actor result.
+        case learned(SettingsStore.TriggerEvent?, SettingsStore.LearningTarget)
     }
 
     enum Control {
@@ -64,27 +65,37 @@ final class RecordingMIDIInput: @unchecked Sendable {
     }
 
     private struct Waiting {
+        struct Timing {
+            let grid: MetronomeGrid
+            let bpm: Int
+            let meter: TimeSignature
+        }
+
         let id: UUID
         let armedHostTime: UInt64
         var template: Template
         var exclusions: [String: RecordingExclusions]
-        var grids: [MetronomeGrid]
-        var metronome: MetronomeGrid? { grids.last }
+        var timings: [Timing] = []
+        var metronome: MetronomeGrid? { timings.last?.grid }
         var controllers: [String: [UInt8: BufferedController]] = [:]
         private var nextOrder = 0
 
         init(id: UUID, armedHostTime: UInt64, template: Template, exclusions: [String: RecordingExclusions],
-             metronome: MetronomeGrid?) {
+             metronome: MetronomeGrid?, bpm: Int) {
             self.id = id
             self.armedHostTime = armedHostTime
             self.template = template
             self.exclusions = exclusions
-            grids = metronome.map { [$0] } ?? []
+            resetTiming(metronome, bpm: bpm)
         }
 
-        mutating func appendRetimedGrid(_ grid: MetronomeGrid) {
-            if grid.origin == metronome?.origin { grids.removeLast() }
-            grids.append(grid)
+        mutating func resetTiming(_ grid: MetronomeGrid?, bpm: Int) {
+            timings = grid.map { [Timing(grid: $0, bpm: bpm, meter: template.timeSignature)] } ?? []
+        }
+
+        mutating func appendRetimedGrid(_ grid: MetronomeGrid, bpm: Int) {
+            if grid.origin == metronome?.origin { timings.removeLast() }
+            timings.append(Timing(grid: grid, bpm: bpm, meter: template.timeSignature))
         }
 
         mutating func buffer(controller: UInt8, value: UInt8, source: String, endpoint: MIDIEndpointRef?) {
@@ -227,19 +238,19 @@ final class RecordingMIDIInput: @unchecked Sendable {
                 if let base, let previous = waiting.metronome {
                     if tempoChanged {
                         waiting.appendRetimedGrid(previous.retimed(to: effectiveTempo, meter: template.timeSignature,
-                                                                  at: time))
+                                                                  at: time), bpm: effectiveTempo)
                     } else if !base.hasSameTiming(as: previous) {
-                        waiting.grids = [base]
+                        waiting.resetTiming(base, bpm: effectiveTempo)
                     }
                 } else {
-                    waiting.grids = base.map { [$0] } ?? []
+                    waiting.resetTiming(base, bpm: effectiveTempo)
                 }
                 self.waiting = waiting
                 publish(.waiting(id: waiting.id, template: template, effectiveTempo: effectiveTempo,
                                  metronome: waiting.metronome))
             case .immediate:
                 let grid = MetronomeGrid(template: template, origin: time, bpm: effectiveTempo)
-                waiting.grids = grid.map { [$0] } ?? []
+                waiting.resetTiming(grid, bpm: effectiveTempo)
                 beginRecording(from: waiting, at: time, earliestStopHostTime: waiting.armedHostTime,
                                publish: publish)
             }
@@ -300,39 +311,38 @@ final class RecordingMIDIInput: @unchecked Sendable {
             takeSourceNames[endpoint] = currentName
         }
         let disabled = isDisabled(source: source, currentName: currentName)
-        if let target = routing.learningTarget, target.sourceName == source || target.sourceName == currentName,
-           !disabled || (active == nil && waiting == nil) {
-            let (trigger, pressed) = Self.triggerInput(event)
-            if let trigger, submittedLearnID != target.id,
-               (target.role == .bpmKnob ? trigger.kind == .cc : pressed) {
+        let (trigger, pressed) = Self.triggerInput(event)
+        let pinnedMapping = routing.triggers[source]
+        let currentMapping = source == currentName ? nil : routing.triggers[currentName]
+        if active == nil, waiting == nil,
+           let target = routing.learningTarget, target.sourceName == source || target.sourceName == currentName,
+           submittedLearnID != target.id {
+            if let trigger, trigger != pinnedMapping?.start, trigger != pinnedMapping?.stop,
+               trigger != currentMapping?.start, trigger != currentMapping?.stop,
+               target.role == .bpmKnob ? trigger.kind == .cc : pressed {
                 submittedLearnID = target.id
                 publish(.learned(trigger, target))
+                play(event)
+                return
             }
-            play(event)
-            return
         }
         guard !disabled else { return }
         play(event)
 
-        let pinnedMapping = routing.triggers[source]
-        let currentMapping = source == currentName ? nil : routing.triggers[currentName]
-        if pinnedMapping != nil || currentMapping != nil {
-            let (trigger, pressed) = Self.triggerInput(event)
-            let pinnedRole = trigger.flatMap { Self.mappedRole(for: $0, in: pinnedMapping) }
-            let currentRole = trigger.flatMap { Self.mappedRole(for: $0, in: currentMapping) }
-            // A rename can give one event two roles. Keep Stop usable during the take.
-            let role = pinnedRole == .stop ? pinnedRole : currentRole ?? pinnedRole
-            if let role {
-                switch role {
-                case .start:
-                    if pressed { start(at: time, date: now(), publish: publish) }
-                case .stop:
-                    if pressed { stop(at: time, publish: publish) }
-                case .bpmKnob:
-                    if case .controlChange(_, _, let value) = event { adjustTempo(value, at: time, publish: publish) }
-                }
-                return
+        let pinnedRole = trigger.flatMap { Self.mappedRole(for: $0, in: pinnedMapping) }
+        let currentRole = trigger.flatMap { Self.mappedRole(for: $0, in: currentMapping) }
+        // A rename can give one event two roles. Keep Stop usable during the take.
+        let role = pinnedRole == .stop ? pinnedRole : currentRole ?? pinnedRole
+        if let role {
+            switch role {
+            case .start:
+                if pressed { start(at: time, date: now(), publish: publish) }
+            case .stop:
+                if pressed { stop(at: time, publish: publish) }
+            case .bpmKnob:
+                if case .controlChange(_, _, let value) = event { adjustTempo(value, at: time, publish: publish) }
             }
+            return
         }
         if let armedHostTime = waiting?.armedHostTime, time >= armedHostTime {
             switch event {
@@ -403,16 +413,23 @@ final class RecordingMIDIInput: @unchecked Sendable {
     }
 
     // Called only under lock.
+    private func cancelLearning(publish: (Result) -> Void) {
+        guard let target = routing.learningTarget, submittedLearnID != target.id else { return }
+        submittedLearnID = target.id
+        publish(.learned(nil, target))
+    }
+
     private func start(at time: UInt64, date: Date, publish: (Result) -> Void) {
         guard active == nil, waiting == nil, time >= lastStopHostTime,
               var track = template.tracks.first else { return }
+        cancelLearning(publish: publish)
         let id = UUID()
         takeSourceNames = routing.endpointNames
         let exclusions = snapshotExclusions()
         let metronome = MetronomeGrid(template: template, origin: time, bpm: effectiveTempo)
         if template.recordingStartMode == .firstNote {
             waiting = Waiting(id: id, armedHostTime: time, template: template, exclusions: exclusions,
-                              metronome: metronome)
+                              metronome: metronome, bpm: effectiveTempo)
             publish(.waiting(id: id, template: template, effectiveTempo: effectiveTempo, metronome: metronome))
             return
         }
@@ -432,11 +449,18 @@ final class RecordingMIDIInput: @unchecked Sendable {
         from waiting: Waiting, at time: UInt64, earliestStopHostTime: UInt64? = nil, publish: (Result) -> Void
     ) {
         guard var track = waiting.template.tracks.first else { return }
+        cancelLearning(publish: publish)
         if let resolvedPreset { track.preset = resolvedPreset.reference }
-        let start = Start(id: waiting.id, hostTime: time, date: now(), template: waiting.template,
-                          resolvedPreset: resolvedPreset, effectiveTempo: effectiveTempo, metronome: waiting.metronome,
+        let timing = waiting.timings.last(where: { $0.grid.origin <= time }) ?? waiting.timings.first
+        let fileOrigin = timing?.grid.barStart(containing: time) ?? time
+        // A pending retime only takes effect at its first click. Freeze the grid
+        // and the SMF tempo together when the first note starts the take.
+        var recordingTemplate = waiting.template
+        if let timing { recordingTemplate.timeSignature = timing.meter }
+        let start = Start(id: waiting.id, hostTime: time, date: now(), template: recordingTemplate,
+                          resolvedPreset: resolvedPreset, effectiveTempo: timing?.bpm ?? effectiveTempo,
+                          metronome: timing?.grid,
                           presetUpdateID: presetUpdateID)
-        let fileOrigin = MetronomeGrid.fileOrigin(forFirstNote: time, grids: waiting.grids)
         var capture = RecordingCapture(startHostTime: fileOrigin, track: track, exclusions: waiting.exclusions)
         for (source, controllers) in waiting.controllers {
             guard !routing.disabledSources.contains(source) else { continue }
@@ -483,8 +507,8 @@ final class RecordingMIDIInput: @unchecked Sendable {
         let bpm = min(max(effectiveTempo + Self.decodeDelta(value), 40), 240)
         guard bpm != effectiveTempo else { return }
         effectiveTempo = bpm
-        let grid = waiting?.metronome?.retimed(to: bpm, at: time)
-        if let grid { waiting?.appendRetimedGrid(grid) }
+        let grid = waiting?.metronome?.retimed(to: bpm, meter: waiting?.template.timeSignature, at: time)
+        if let grid { waiting?.appendRetimedGrid(grid, bpm: bpm) }
         publish(.tempoChanged(bpm, metronome: grid))
     }
 

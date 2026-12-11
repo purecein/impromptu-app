@@ -56,6 +56,38 @@ struct TemplateManagerTests {
         }
     }
 
+    @Test func staleEditorSavePreservesFirstSaveUntilExplicitOverwrite() throws {
+        try withStore { store in
+            let manager = store.makeManager()
+            let studio = TemplateEditorState(manager.getDefault())
+            let settings = TemplateEditorState(manager.getDefault())
+            studio.draft.bpm = "90"
+            settings.draft.numerator = "3"
+
+            let first = try #require(studio.draft.validatedTemplate(in: manager.templates))
+            let second = try #require(settings.draft.validatedTemplate(in: manager.templates))
+            try manager.save(first, replacing: studio.base)
+            #expect(throws: TemplateManager.StorageError.editConflict(first)) {
+                try manager.save(second, replacing: settings.base)
+            }
+            #expect(manager.getDefault() == first)
+            #expect(try store.readJSON() == [first])
+
+            var newer = first
+            newer.tempo.bpm = 100
+            try manager.save(newer, replacing: first)
+            #expect(throws: TemplateManager.StorageError.editConflict(newer)) {
+                try manager.save(second, replacing: first)
+            }
+            try manager.save(second, replacing: newer)
+            #expect(try store.readJSON() == [second])
+
+            studio.reload(manager.getDefault())
+            #expect(studio.base == second)
+            #expect(!studio.hasChanges)
+        }
+    }
+
     @Test func loadRepairsInvalidMetersAndTemposOnlyInMemory() throws {
         try withStore { store in
             var stored = [
@@ -256,11 +288,9 @@ struct TemplateManagerTests {
         let name = "net.ceinfactory.app.impromptu.tests.\(UUID())"
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
         let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer {
-            defaults.removePersistentDomain(forName: name)
-            try? FileManager.default.removeItem(at: directory)
-        }
+        defer { try? FileManager.default.removeItem(at: directory) }
         try body(Store(directory: directory, defaults: defaults))
     }
 

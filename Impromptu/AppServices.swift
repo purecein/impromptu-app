@@ -23,7 +23,12 @@ final class AppServices: ObservableObject {
         let (templates, soundFonts, store) = MainActor.assumeIsolated { [settings, audioEngine, midiManager] in
             let templates = TemplateManager()
             let soundFonts = SoundFontManager()
-            let preview = TemplatePresetPreview(fonts: soundFonts, load: audioEngine.applyLivePreset)
+            var lastSamplerLoad: ResolvedSoundFontPreset?
+            let preview = TemplatePresetPreview(fonts: soundFonts) { selected in
+                let result = audioEngine.applyLivePreset(selected)
+                lastSamplerLoad = result.applied
+                return result
+            }
             let store = RecordingStore(templateManager: templates, settings: settings,
                                        midiSources: midiManager.sourceUpdates,
                                        resolvePreset: soundFonts.resolve,
@@ -36,9 +41,8 @@ final class AppServices: ObservableObject {
             audioEngine.onOutputDeviceRestart = { [weak store] in store?.refreshLivePreset() }
             audioEngine.onSoundFontSettingsAppeared = { [weak soundFonts] in soundFonts?.rescan() }
             soundFonts.onScanCompleted = { [weak store] in
-                guard let store, let requested = store.currentTemplate.tracks.first?.preset,
-                      requested.fontId != StudioSoundFont.dlsID else { return }
-                store.refreshLivePreset()
+                guard let store else { return }
+                Self.refreshPresetAfterSoundFontScan(store: store, lastSamplerLoad: lastSamplerLoad)
             }
             soundFonts.rescan()
             return (templates, soundFonts, store)
@@ -82,5 +86,16 @@ final class AppServices: ObservableObject {
         recordingStore.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+    }
+
+    @MainActor
+    static func refreshPresetAfterSoundFontScan(store: RecordingStore, lastSamplerLoad: ResolvedSoundFontPreset?) {
+        // The store publishes the canonical preset while the sampler plays an editor audition.
+        if let lastSamplerLoad, lastSamplerLoad != store.livePreset?.applied {
+            guard let path = lastSamplerLoad.path, !FileManager.default.fileExists(atPath: path.path) else { return }
+        } else if store.currentTemplate.tracks.first?.preset.fontId == StudioSoundFont.dlsID {
+            return
+        }
+        store.refreshLivePreset()
     }
 }

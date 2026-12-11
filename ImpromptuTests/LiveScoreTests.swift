@@ -3,6 +3,19 @@ import Foundation
 import Testing
 @testable import Impromptu
 
+private func finalJSON(events: [LiveScoreFeed.Event], savedBPM: Int, meter: TimeSignature) -> String {
+    let tracks = Dictionary(grouping: events, by: \.source).values.map { events in
+        events.sorted { $0.elapsedHostTime < $1.elapsedHostTime }.map { event in
+            TickedMIDIEvent(
+                event: event.velocity == 0 ? .noteOff(channel: 0, note: event.note)
+                    : .noteOn(channel: 0, note: event.note, velocity: event.velocity),
+                absoluteTick: LiveScoreEngine.ticks(event.elapsedHostTime, bpm: savedBPM)
+            )
+        }
+    }
+    return LiveScoreEngine.finalJSON(tracks: tracks, savedBPM: savedBPM, meter: meter)
+}
+
 struct LiveScoreTests {
     private static let common = TimeSignature(numerator: 4, denominator: 4)
     private static let waltz = TimeSignature(numerator: 3, denominator: 4)
@@ -73,7 +86,7 @@ struct LiveScoreTests {
         #expect(live.measures.count == 2)
         #expect(live.measures.first?.notes.first?.duration == "q")
         #expect(live.measures.last?.notes.first?.keys == ["d/4"])
-        let saved = try score(LiveScoreEngine.finalJSON(events: events, savedBPM: 60, meter: Self.waltz))
+        let saved = try score(finalJSON(events: events, savedBPM: 60, meter: Self.waltz))
         #expect(saved.bpm == 60)
         #expect(saved.timeSignature == Self.waltz)
         #expect(saved.measures.count == 1)
@@ -93,7 +106,7 @@ struct LiveScoreTests {
         let live = try score(engine.liveJSON(bpm: 120, meter: Self.waltz))
         #expect(live.measures.count == 4)
         #expect(live.measures.last?.notes.first?.keys == ["g/4"])
-        let saved = try score(LiveScoreEngine.finalJSON(events: events, savedBPM: 120, meter: Self.waltz))
+        let saved = try score(finalJSON(events: events, savedBPM: 120, meter: Self.waltz))
         #expect(saved.measures.count == 8)
     }
 
@@ -119,7 +132,7 @@ struct LiveScoreTests {
         let live = engine.liveJSON(bpm: 120, meter: meter)
         #expect(try score(live) == score(engine.liveJSON(bpm: 120, meter: Self.common)))
         #expect(try spelledNotes(live).map(\.keys) == [["c/4"]])
-        let final = LiveScoreEngine.finalJSON(events: batch, savedBPM: 120, meter: meter)
+        let final = finalJSON(events: batch, savedBPM: 120, meter: meter)
         #expect(try score(final).timeSignature == Self.common)
 
         let events = [
@@ -153,7 +166,7 @@ struct LiveScoreTests {
         var engine = LiveScoreEngine()
         engine.ingest(batch, dropped: 0, bpm: 120, meter: meter)
         #expect(try score(engine.liveJSON(bpm: 120, meter: meter)).timeSignature == meter)
-        #expect(try score(LiveScoreEngine.finalJSON(events: batch, savedBPM: 120, meter: meter)).timeSignature == meter)
+        #expect(try score(finalJSON(events: batch, savedBPM: 120, meter: meter)).timeSignature == meter)
     }
 
     @Test func unmatchedNoteOffFloodDoesNotGrowHistoryOrChangeScore() throws {
@@ -658,10 +671,39 @@ struct LiveScoreWindowTests {
         }
         engine.ingest(events, dropped: 0, bpm: 120, meter: meter)
         let live = try decode(engine.liveJSON(bpm: 120, meter: meter))
-        let final = try decode(LiveScoreEngine.finalJSON(events: events, savedBPM: 120, meter: meter))
+        let final = try decode(finalJSON(events: events, savedBPM: 120, meter: meter))
         #expect(live.measures.count == 16)
         #expect(final.measures.count == 24)
         #expect(live.measures.last?.notes.first?.keys == final.measures.last?.notes.first?.keys)
+    }
+
+    @Test @MainActor func finalScorePreservesCloseSamePitchAttacksAcrossPortsBeforeAndAfterSave() async throws {
+        try await withStore(mode: .dialog) { store, window in
+            let origin = AVAudioTime.hostTime(forSeconds: 1)
+            let offsets = [("A", 0.010, 0.040), ("B", 0.030, 0.050)]
+            store.startRecording(hostTime: origin)
+            for (source, start, _) in offsets {
+                store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 90),
+                                  hostTime: origin + AVAudioTime.hostTime(forSeconds: start), source: source)
+            }
+            for (source, _, end) in offsets {
+                store.receiveMIDI(.noteOff(channel: 0, note: 60),
+                                  hostTime: origin + AVAudioTime.hostTime(forSeconds: end), source: source)
+            }
+            store.stopRecording(hostTime: origin + AVAudioTime.hostTime(forSeconds: 0.100))
+            await drainMainQueue()
+
+            let (_, pending, beforeSave) = try finalFrame(window)
+            #expect(pending?.isSaved == false)
+            store.savePending(bpm: 120, timeSignature: MIDIFileWriter.commonTime)
+            let (_, saved, afterSave) = try finalFrame(window)
+            #expect(saved?.savedURLs.count == 2)
+            for score in [beforeSave, afterSave] {
+                let notes = score.measures.flatMap { $0.notes + ($0.additionalVoices ?? []).flatMap { $0 } }
+                    .filter { $0.keys == ["c/4"] && !$0.duration.hasSuffix("r") }
+                #expect(notes.map(\.duration) == ["16", "16"])
+            }
+        }
     }
 
     private func recordNotes(_ store: RecordingStore, origin: UInt64) {
@@ -716,6 +758,7 @@ struct LiveScoreWindowTests {
 
         struct Measure: Decodable {
             let notes: [Note]
+            let additionalVoices: [[Note]]?
 
             struct Note: Decodable {
                 let keys: [String]

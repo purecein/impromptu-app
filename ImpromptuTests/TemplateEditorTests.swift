@@ -356,7 +356,9 @@ extension TemplateEditorTests {
     ) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         let manager = TemplateManager(storageDirectory: directory, userDefaults: defaults)
         let fonts = SoundFontManager(defaults: defaults, defaultFolder: directory)
         let loads = PreviewLoads()
@@ -375,5 +377,96 @@ extension TemplateEditorTests {
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
         }
+    }
+}
+
+// This file is already part of the test target, which lists its sources explicitly.
+struct LocalizationTests {
+    @Test func koreanAndEnglishHaveTheSameKeys() throws {
+        let korean = try catalog("ko")
+        let english = try catalog("en")
+        let missingInKorean = Set(english.keys).subtracting(korean.keys).sorted()
+        let missingInEnglish = Set(korean.keys).subtracting(english.keys).sorted()
+
+        #expect(missingInKorean.isEmpty, "Missing in Korean: \(missingInKorean)")
+        #expect(missingInEnglish.isEmpty, "Missing in English: \(missingInEnglish)")
+    }
+
+    @Test func englishValuesDoNotContainHangulSyllables() throws {
+        let english = try catalog("en")
+        let keysWithHangul = english.filter { _, value in
+            value.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
+        }.keys.sorted()
+
+        #expect(keysWithHangul.isEmpty, "English values containing Hangul: \(keysWithHangul)")
+    }
+
+    @Test func sourceReferencesExistInBothCatalogs() throws {
+        let korean = try catalog("ko")
+        let english = try catalog("en")
+        let sharedKeys = Set(korean.keys).intersection(english.keys)
+        // Indirect keys use these namespaces in typed properties, switch cases, and view helpers.
+        let namespacedLiteral = #"("(?:app|menubar|studio|settings|templates|trigger|bpm|score|instrument)\.[\w.]+)"#
+        let explicitLookup = #"(?:localized:\s*|(?:NSLocalizedString|LocalizedStringKey|LocalizedStringResource|Text|Button|Label|Toggle|Picker|Menu|Link|Section|Window|TextField|LabeledContent|\.help|\.alert|\.confirmationDialog|\.navigationTitle|\.accessibilityLabel)\(\s*)("[\w]+(?:\.[\w]+)+)"#
+        // Interpolated names use one format field per argument. Swift selects the field's type.
+        let interpolation = #"(?: \\\((?:[^()"\n]|\([^()\n]*\)|"[^"\n]*")*\))*"#
+        let regex = try NSRegularExpression(pattern: "(?:\(namespacedLiteral)|\(explicitLookup))(\(interpolation))\"")
+        let settingPreference = #"^static let \w+\s*=\s*"settings\.[A-Za-z]+"$"#
+        let sources = try FileManager.default.contentsOfDirectory(at: sourceDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "swift" }
+        try #require(!sources.isEmpty)
+
+        var missing: Set<String> = []
+        for source in sources {
+            let contents = try String(contentsOf: source, encoding: .utf8)
+            let code = contents.split(separator: "\n").filter { line in
+                let statement = line.trimmingCharacters(in: .whitespaces)
+                let isSettingPreference = source.lastPathComponent == "SettingsStore.swift"
+                    && statement.range(of: settingPreference, options: .regularExpression) != nil
+                return !statement.hasPrefix("//") && !statement.hasPrefix("static let gridKey =")
+                    && !isSettingPreference
+            }.joined(separator: "\n")
+
+            for match in regex.matches(in: code, range: NSRange(code.startIndex..., in: code)) {
+                let keyGroup = match.range(at: 1).location == NSNotFound ? 2 : 1
+                guard let keyRange = Range(match.range(at: keyGroup), in: code),
+                      let arguments = Range(match.range(at: 3), in: code) else { continue }
+                let key = String(code[keyRange].dropFirst())
+                guard key != "templates.json" else { continue }
+                let count = code[arguments].components(separatedBy: #" \("#).count - 1
+                let found = count == 0 ? sharedKeys.contains(key) : sharedKeys.contains { candidate in
+                    let fields = candidate.split(separator: " ")
+                    return fields.first == Substring(key) && fields.count == count + 1
+                        && fields.dropFirst().allSatisfy { $0.hasPrefix("%") }
+                }
+                if !found {
+                    missing.insert("\(source.lastPathComponent): \(key)")
+                }
+            }
+        }
+
+        for category in InstrumentList.categories {
+            let key = "instrument.category.\(category.replacingOccurrences(of: " ", with: "_"))"
+            if !sharedKeys.contains(key) {
+                missing.insert("InstrumentList.swift: \(key)")
+            }
+        }
+        #expect(missing.isEmpty, "Keys missing from one or both catalogs: \(missing.sorted())")
+    }
+
+    private var sourceDirectory: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Impromptu", isDirectory: true)
+    }
+
+    private func catalog(_ language: String) throws -> [String: String] {
+        let url = sourceDirectory.appendingPathComponent("Resources/\(language).lproj/Localizable.strings")
+        let data = try Data(contentsOf: url)
+        let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+        let values = try #require(plist as? [String: String])
+        try #require(!values.isEmpty)
+        return values
     }
 }

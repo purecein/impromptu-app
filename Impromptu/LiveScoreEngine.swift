@@ -195,10 +195,44 @@ struct LiveScoreEngine {
         return Self.render(visible, bpm: bpm, meter: meter, limit: measureLimit, lastEvictedOnset: lastEvictedOnset)
     }
 
-    /// The caller provides the complete take in host ticks relative to the file origin, with closing Note Offs.
-    /// Uses the saved tempo and no measure limit. The mini view never calls this on Stop.
-    static func finalJSON(events: [LiveScoreFeed.Event], savedBPM: Int, meter: TimeSignature) -> String {
-        render(resolve(events, forceOnNext: false), bpm: savedBPM, meter: meter, limit: nil)
+    /// Each track is one source, in file order and at 480 PPQN.
+    static func finalJSON(tracks: [[TickedMIDIEvent]], savedBPM: Int, meter: TimeSignature) -> String {
+        if tracks.count == 1, let track = tracks.first {
+            return ScoreRenderer.buildJSON(events: track, bpm: savedBPM, timeSignature: meter)
+        }
+
+        // Pair Note On/Off per source using the file renderer's channel-aware FIFO.
+        let notes = tracks.flatMap { ScoreRenderer.extractNotes(from: $0) }
+            .sorted { $0.startTick < $1.startTick }
+        let threshold = ticks(chordWindow, bpm: savedBPM)
+        var groups: [ScoreRenderer.RawChordGroup] = []
+        for note in notes {
+            if let last = groups.last, note.startTick - last.start <= threshold,
+               !last.notes.contains(note.midiNote) {
+                groups[groups.count - 1] = .init(start: last.start, maxDur: max(last.maxDur, note.duration),
+                                                  notes: last.notes + [note.midiNote])
+            } else {
+                groups.append(.init(start: note.startTick, maxDur: note.duration, notes: [note.midiNote]))
+            }
+        }
+
+        // Clip repeated pitches on the displayed grid and keep one step for coincident attacks.
+        let step = ScoreRenderer.ppqn / 4
+        var nextStart: [UInt8: UInt32] = [:]
+        let clipped = groups.reversed().map { group in
+            let start = ((group.start + step / 2) / step) * step
+            let pitchesByDuration = Dictionary(grouping: group.notes) { pitch in
+                let gap = nextStart[pitch].map { $0 - start }
+                nextStart[pitch] = start
+                guard let gap, gap <= group.maxDur else { return max(step, group.maxDur) }
+                return ScoreRenderer.duration(atMost: gap)?.ticks ?? step
+            }
+            return pitchesByDuration.sorted { $0.key < $1.key }.map { entry in
+                ScoreRenderer.RawChordGroup(start: start, maxDur: entry.key, notes: entry.value.sorted())
+            }
+        }
+        return ScoreRenderer.buildLiveJSON(groups: clipped.reversed().flatMap { $0 },
+                                           bpm: savedBPM, timeSignature: meter, limit: nil)
     }
 
     static func resolve(_ events: [LiveScoreFeed.Event], forceOnNext: Bool = true) -> [Chord] {
@@ -256,10 +290,17 @@ struct LiveScoreEngine {
         time - onset <= chordWindow
     }
 
-    private static func ticks(_ hostTime: UInt64, bpm: Int) -> UInt32 {
-        let ticksPerSecond = Double(max(bpm, 1)) * 480 / 60
-        let value = AVAudioTime.seconds(forHostTime: hostTime) * ticksPerSecond
-        return UInt32(min(value.rounded(), Double(UInt32.max - 65_536)))
+    static func ticks(_ hostTime: UInt64, bpm: Int) -> UInt32 {
+        let ticksPerSecond = Double(max(bpm, 1)) * Double(ScoreRenderer.ppqn) / 60
+        return scaleToScoreTicks(AVAudioTime.seconds(forHostTime: hostTime) * ticksPerSecond)
+    }
+
+    static func finalTick(_ tick: UInt32, ppqn: UInt16) -> UInt32 {
+        scaleToScoreTicks(Double(tick) * Double(ScoreRenderer.ppqn) / Double(ppqn))
+    }
+
+    private static func scaleToScoreTicks(_ tick: Double) -> UInt32 {
+        UInt32(min(tick.rounded(), Double(UInt32.max - 65_536)))
     }
 
     private static func render(_ chords: [Chord], bpm: Int, meter input: TimeSignature, limit: Int?,

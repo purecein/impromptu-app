@@ -10,20 +10,27 @@ enum MIDIEvent {
 }
 
 extension MIDIEvent {
+    private static let noteOnFormat = String(localized: "studio.debug.note_on")
+    private static let noteOffFormat = String(localized: "studio.debug.note_off")
+    private static let controlChangeFormat = String(localized: "studio.debug.control_change")
+    private static let pitchBendFormat = String(localized: "studio.debug.pitch_bend")
+    private static let aftertouchFormat = String(localized: "studio.debug.aftertouch")
+    private static let programChangeFormat = String(localized: "studio.debug.program_change")
+
     var debugDescription: String {
         switch self {
         case .noteOn(_, let note, let velocity):
-            return "Note On  \(midiNoteName(note))  vel \(velocity)"
+            return String(format: Self.noteOnFormat, midiNoteName(note), Int(velocity))
         case .noteOff(_, let note):
-            return "Note Off \(midiNoteName(note))"
+            return String(format: Self.noteOffFormat, midiNoteName(note))
         case .controlChange(_, let cc, let value):
-            return "CC \(cc) = \(value)"
+            return String(format: Self.controlChangeFormat, Int(cc), Int(value))
         case .pitchBend(_, let value):
-            return "Pitch Bend \(Int(value) - 8192)"
+            return String(format: Self.pitchBendFormat, Int(value) - 8192)
         case .aftertouch(_, let pressure):
-            return "Aftertouch \(pressure)"
+            return String(format: Self.aftertouchFormat, Int(pressure))
         case .programChange(_, let prog):
-            return "Program Change \(prog)"
+            return String(format: Self.programChangeFormat, Int(prog))
         }
     }
 }

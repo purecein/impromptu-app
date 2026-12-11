@@ -1605,8 +1605,52 @@ struct RecordingCaptureTests {
         }
     }
 
-    @Test @MainActor func cancelledLearnInputDoesNotBecomeATransportCommandOrRecordingEvent() async throws {
-        try await withStore(mode: .dialog) { store, _, _, settings in
+    @Test(arguments: [false, true])
+    @MainActor func mappedTransportTakesPriorityDuringLearn(learningKnob: Bool) async throws {
+        try await withStore(mode: .auto) { store, _, _, settings in
+            let start = MIDIEvent.controlChange(channel: 2, controller: 20, value: 127)
+            let stop = MIDIEvent.controlChange(channel: 2, controller: 21, value: 127)
+            let role: SettingsStore.LearningTarget.Role = learningKnob ? .bpmKnob : .stop
+            settings.startLearning(source: "A", role: .start)
+            settings.learnTrigger(.init(kind: .cc, number: 20), for: try #require(settings.learningTarget))
+            settings.startLearning(source: "A", role: .stop)
+            settings.learnTrigger(.init(kind: .cc, number: 21), for: try #require(settings.learningTarget))
+            settings.startLearning(source: "A", role: role)
+            let target = try #require(settings.learningTarget)
+
+            // Stop goes through transport even while idle, without consuming the Learn request.
+            store.receiveMIDI(stop, hostTime: 100, source: "A")
+            await drainMainQueue()
+            #expect(settings.learningTarget == target)
+
+            store.receiveMIDI(start, hostTime: 110, source: "A")
+            store.receiveMIDI(.controlChange(channel: 2, controller: 25, value: 127), hostTime: 111, source: "A")
+            store.receiveMIDI(.noteOn(channel: 2, note: 60, velocity: 90), hostTime: 120, source: "A")
+            await drainMainQueue()
+            #expect(store.session.state == .recording)
+            #expect(settings.learningTarget == nil)
+            #expect(settings.triggers(for: "A") == .init(start: .init(kind: .cc, number: 20),
+                                                        stop: .init(kind: .cc, number: 21)))
+
+            store.receiveMIDI(stop, hostTime: 130, source: "A")
+            await drainMainQueue()
+            let parsed = try MIDIFileReader.parse(url: try #require(store.items.first?.savedURLs.first))
+            #expect(noteNumbers(parsed) == [60, 60])
+        }
+    }
+
+    @Test(arguments: [RecordingStartMode.immediate, .firstNote])
+    @MainActor func cancelledIdleLearnDoesNotBecomeTransportAndSessionLearnDoesNotConsumeNotes(
+        mode: RecordingStartMode
+    ) async throws {
+        try await withStore(mode: .dialog) { store, manager, _, settings in
+            var template = manager.getDefault()
+            template.recordingStartMode = mode
+            try manager.save(template)
+            let preview = TemplatePresetPreview(fonts: SoundFontManager()) { .loaded($0) }
+            preview.attach(to: store)
+            #expect(!SettingsView.isLearnDisabled(session: preview))
+
             let start = MIDIEvent.controlChange(channel: 2, controller: 20, value: 127)
             settings.startLearning(source: "A", role: .start)
             store.receiveMIDI(start, hostTime: 90, source: "A")
@@ -1614,26 +1658,35 @@ struct RecordingCaptureTests {
             #expect(settings.triggers(for: "A")?.start == .init(kind: .cc, number: 20))
 
             settings.startLearning(source: "A", role: .stop)
-            store.receiveMIDI(start, hostTime: 100, source: "A")
+            store.receiveMIDI(.controlChange(channel: 2, controller: 22, value: 127), hostTime: 100, source: "A")
             settings.cancelLearning()
             await drainMainQueue()
             #expect(store.session.state == .idle)
             #expect(settings.triggers(for: "A")?.stop == nil)
 
             store.receiveMIDI(start, hostTime: 110, source: "A")
+            await drainMainQueue()
+            #expect(store.session.state == (mode == .firstNote ? .waitingForFirstNote : .recording))
+            #expect(SettingsView.isLearnDisabled(session: preview))
+            // Simulate a request that reached routing despite the disabled Learn button.
             settings.startLearning(source: "A", role: .stop)
             store.receiveMIDI(.noteOn(channel: 2, note: 59, velocity: 80), hostTime: 120, source: "A")
+            await drainMainQueue()
+            #expect(settings.isLearning(source: "A", role: .stop) == (mode == .immediate))
+            #expect(store.session.state == .recording)
+            #expect(SettingsView.isLearnDisabled(session: preview))
             settings.cancelLearning()
             store.receiveMIDI(.noteOn(channel: 2, note: 60, velocity: 80), hostTime: 130, source: "A")
             store.stopRecording(hostTime: 140)
             await drainMainQueue()
+            #expect(!SettingsView.isLearnDisabled(session: preview))
             let item = try #require(store.items.first)
             guard case .unsaved(let tracks, let startTime) = item.state else {
                 Issue.record("Expected an unsaved recording")
                 return
             }
             #expect(settings.triggers(for: "A")?.stop == nil)
-            #expect(noteNumbers(try parse(try #require(tracks["A"]), start: startTime)) == [60, 60])
+            #expect(noteNumbers(try parse(try #require(tracks["A"]), start: startTime)) == [59, 60, 59, 60])
         }
     }
 
@@ -1700,6 +1753,48 @@ struct RecordingCaptureTests {
             store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 7), hostTime: 150, source: "A")
             await drainMainQueue()
             #expect(store.session.effectiveTempo == 127)
+        }
+    }
+
+    @Test @MainActor func capturesNotesWhileKnobLearningAndAfterSettingsCancel() async throws {
+        try await withStore(mode: .auto) { store, _, _, settings in
+            store.startRecording(hostTime: 100)
+            await drainMainQueue()
+            settings.startLearning(source: "A", role: .bpmKnob)
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 90), hostTime: 110, source: "A")
+            store.receiveMIDI(.noteOff(channel: 0, note: 60), hostTime: 120, source: "A")
+            #expect(settings.isLearning(source: "A", role: .bpmKnob))
+            // A knob Learn request injected during a session cannot consume the input or change its mapping.
+            store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 1), hostTime: 130, source: "A")
+            await drainMainQueue()
+            #expect(settings.isLearning(source: "A", role: .bpmKnob))
+            settings.cancelLearning()
+            store.receiveMIDI(.noteOn(channel: 0, note: 62, velocity: 90), hostTime: 140, source: "A")
+            store.stopRecording(hostTime: 150)
+            await drainMainQueue()
+            #expect(settings.learningTarget == nil)
+            #expect(settings.triggers(for: "A") == nil)
+            let parsed = try MIDIFileReader.parse(url: try #require(store.items.first?.savedURLs.first))
+            #expect(noteNumbers(parsed) == [60, 60, 62, 62])
+            #expect(controllerNumbers(parsed) == [24])
+        }
+    }
+
+    @Test(arguments: [RecordingStartMode.immediate, .firstNote])
+    @MainActor func startingTakeCancelsLearningBeforeFollowingPacket(mode: RecordingStartMode) async throws {
+        try await withStore(mode: .auto) { store, manager, _, settings in
+            var template = manager.getDefault()
+            template.recordingStartMode = mode
+            try manager.save(template)
+            settings.startLearning(source: "A", role: .start)
+            store.startRecording(hostTime: 100)
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 90), hostTime: 110, source: "A")
+            store.stopRecording(hostTime: 120)
+            await drainMainQueue()
+            #expect(settings.learningTarget == nil)
+            #expect(settings.triggers(for: "A") == nil)
+            let parsed = try MIDIFileReader.parse(url: try #require(store.items.first?.savedURLs.first))
+            #expect(noteNumbers(parsed) == [60, 60])
         }
     }
 
@@ -1797,11 +1892,13 @@ struct RecordingCaptureTests {
     }
 
     @Test(arguments: [
-        (UInt64(1_300_000_000), UInt32(1372)),
-        (UInt64(1_500_000_000), UInt32(0)),
-        (UInt64(3_000_000_000), UInt32(1584))
+        (UInt64(1_300_000_000), 120, UInt32(1248)),
+        (UInt64(1_500_000_000), 132, UInt32(0)),
+        (UInt64(3_000_000_000), 132, UInt32(1584))
     ])
-    @MainActor func waitingTempoRetimesClicksAndAlignsFirstNote(firstNoteNanos: UInt64, expectedTick: UInt32) async throws {
+    @MainActor func waitingTempoRetimesClicksAndAlignsFirstNote(
+        firstNoteNanos: UInt64, expectedTempo: Int, expectedTick: UInt32
+    ) async throws {
         var grids: [MetronomeGrid?] = []
         try await withStore(mode: .auto, setMetronomeGrid: { grids.append($0) }) { store, manager, _, _ in
             var template = manager.getDefault()
@@ -1836,18 +1933,73 @@ struct RecordingCaptureTests {
             store.receiveMIDI(.noteOn(channel: 0, note: 65, velocity: 90), hostTime: note, source: "B")
             store.stopRecording(hostTime: note + hostTicks(forNanoseconds: 100_000_000))
             await drainMainQueue()
-            #expect(grids.suffix(2) == [retimed, nil])
+            #expect(grids.suffix(2) == [expectedTempo == 120 ? old : retimed, nil])
 
             let urls = try #require(store.items.first?.savedURLs)
             let a = try #require(urls.first { $0.lastPathComponent.hasSuffix("_A.mid") })
             let b = try #require(urls.first { $0.lastPathComponent.hasSuffix("_B.mid") })
             let take = try MIDIFileReader.parse(url: a)
-            #expect(take.bpm == 132)
+            #expect(take.bpm == expectedTempo)
             #expect(take.ppqn == 480)
             #expect(take.tickEvents.dropFirst().first?.absoluteTick == expectedTick)
             #expect(controllerNumbers(take).isEmpty)
             #expect(controllerNumbers(try MIDIFileReader.parse(url: b)) == [24])
         }
+    }
+
+    @Test @MainActor func firstNoteStaysInFirstBarBeforeLargeTempoChangeTakesEffect() async throws {
+        var grids: [MetronomeGrid?] = []
+        try await withStore(mode: .auto, setMetronomeGrid: { grids.append($0) }) { store, manager, _, _ in
+            var template = manager.getDefault()
+            template.tempo.bpm = 40
+            template.recordingStartMode = .firstNote
+            template.metronomeEnabled = true
+            try manager.save(template)
+            store.updateMIDIRouting(disabledSources: [], learningTarget: nil, triggers: ["A": .init(bpmKnobCC: 24)])
+            let origin: UInt64 = 100
+            store.startRecording(hostTime: origin)
+            store.receiveMIDI(.controlChange(channel: 0, controller: 24, value: 63),
+                              hostTime: origin + hostTicks(forNanoseconds: 5_100_000_000), source: "A")
+            await drainMainQueue()
+            #expect(store.session.effectiveTempo == 103)
+            #expect(grids.last.flatMap { $0 }?.origin == origin + hostTicks(forNanoseconds: 6_000_000_000))
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 90),
+                              hostTime: origin + hostTicks(forNanoseconds: 5_200_000_000), source: "A")
+            store.stopRecording(hostTime: origin + hostTicks(forNanoseconds: 5_300_000_000))
+            await drainMainQueue()
+
+            let take = try MIDIFileReader.parse(url: try #require(store.items.first?.savedURLs.first))
+            #expect(take.bpm == 40)
+            #expect(take.ppqn == 480)
+            #expect(take.tickEvents.dropFirst().first?.absoluteTick == 1664)
+        }
+    }
+
+    @Test func restoringMetronomeGridKeepsPlayingClickAndReplacesFutureClicks() throws {
+        var template = Template.makeDefault()
+        template.tempo.bpm = 40
+        template.metronomeEnabled = true
+        let grid = try #require(MetronomeGrid(template: template, origin: 100))
+        let click = grid.hostTime(forBeat: 3)
+        let now = click + hostTicks(forNanoseconds: 15_000_000)
+        let pending = grid.retimed(to: 103, at: click + hostTicks(forNanoseconds: 5_000_000))
+        let future = pending.hostTime(forBeat: 1)
+        var stopped: [Int] = []
+        let scheduled: [(UInt64?, MetronomeGrid.Accent?)] = [
+            (click, .ordinary), (pending.origin, .downbeat), (future, .ordinary), (nil, nil)
+        ]
+        let restored = Metronome.replaceClicks(restoring: grid, from: pending, scheduled: scheduled,
+                                               now: { now }, cancel: { stopped.append($0) })
+        #expect(restored)
+        #expect(pending.origin == grid.hostTime(forBeat: 4))
+        #expect(stopped == [2])
+
+        // Main-queue delivery may arrive after a scheduled click's start.
+        stopped.removeAll()
+        let restoredLate = Metronome.replaceClicks(restoring: grid, from: pending, scheduled: scheduled,
+                                                   now: { future }, cancel: { stopped.append($0) })
+        #expect(restoredLate)
+        #expect(stopped.isEmpty)
     }
 
     @Test(arguments: [
@@ -1911,6 +2063,237 @@ struct RecordingCaptureTests {
             #expect(after.ppqn == 480)
             #expect(after.trackName == before.trackName)
             #expect(after.tickEvents.map(\.absoluteTick) == before.tickEvents.map(\.absoluteTick))
+        }
+    }
+
+    @Test @MainActor func editsTempoInPlaceAndKeepsExternalTempoOnMeterSubmit() async throws {
+        try await withStore(mode: .dialog) { store, _, directory, _ in
+            let originalTempo: [UInt8] = [0, 0xFF, 0x51, 3, 0x07, 0xA1, 0x20]
+            let editedTempo: [UInt8] = [0, 0xFF, 0x51, 3, 0x09, 0x89, 0x68]
+            let originalMeter: [UInt8] = [0, 0xFF, 0x58, 4, 3, 2, 25, 9]
+            let commonMeter: [UInt8] = [0, 0xFF, 0x58, 4, 4, 2, 25, 9]
+            let waltz = TimeSignature(numerator: 3, denominator: 4)
+            let maxDelta: [UInt8] = [0xFF, 0xFF, 0xFF, 0x7F]
+            var events: [UInt8] = [0, 0xFF, 0x01, 4, 84, 101, 120, 116]  // Text
+            events += [0, 0xFF, 0x01, 8] + Array("SF2:Test".utf8)
+            events += [0, 0x90, 60, 96]
+            events += maxDelta + [0xFF, 0x06, 1, 65]  // Marker
+            events += maxDelta + [0x80, 60, 64]      // Note Off with release velocity
+            events += [0, 0xFF, 0x2F, 0]
+            let original = smf(track: originalTempo + originalMeter + events)
+            let tempoEdited = smf(track: editedTempo + originalMeter + events)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent("Impromptu_261210_100001.mid")
+            try original.write(to: url)
+            store.scanDiskFiles()
+            let item = try #require(store.items.first)
+
+            _ = try store.editBPM(itemID: item.id, newBPM: 96).get()
+            #expect(try Data(contentsOf: url) == tempoEdited)
+
+            // A sheet still shows 96 while a separate writer restores 120 on disk.
+            try original.write(to: url, options: .atomic)
+            let updated = try store.editBPM(itemID: item.id, newBPM: 96,
+                                            timeSignature: MIDIFileWriter.commonTime,
+                                            displayedBPM: 96, displayedTimeSignature: waltz).get()
+            let meterEdited = try Data(contentsOf: url)
+            #expect(meterEdited == smf(track: originalTempo + commonMeter + events))
+            #expect(zip(original, meterEdited).filter { $0.0 != $0.1 }.count == 1)
+            #expect(updated.savedBPM == 120)
+        }
+    }
+
+    @Test func insertsMissingTempoAndMeterWithoutChangingFirstDelta() throws {
+        let events: [UInt8] = [0x81, 0x00, 0x90, 60, 96, 1, 0x80, 60, 64, 0, 0xFF, 0x2F, 0]
+        let original = smf(track: events)
+        let edited = try MIDIFileWriter.editingMetadata(
+            in: original, bpm: 96, timeSignature: TimeSignature(numerator: 3, denominator: 4))
+        let tempo: [UInt8] = [0, 0xFF, 0x51, 3, 0x09, 0x89, 0x68]
+        let meter: [UInt8] = [0, 0xFF, 0x58, 4, 3, 2, 24, 8]
+        #expect(edited.data == smf(track: tempo + meter + events))
+    }
+
+    @Test(arguments: [false, true])
+    func preservesEventBytesWhenAddingTempoAtTickZero(firstEventAtZero: Bool) throws {
+        let first: [UInt8] = firstEventAtZero ? [0, 0x90, 60, 96, 0x83, 0x60] : [0x83, 0x60]
+        let firstTempo: [UInt8] = [0xFF, 0x51, 3, 0x07, 0xA1, 0x20]
+        let tail: [UInt8] = [1, 0xFF, 0x06, 1, 65, 0, 0x80, 60, 64, 0, 0xFF, 0x2F, 0]
+        let oldLaterTempo: [UInt8] = [0x81, 0x00, 0xFF, 0x51, 3, 0x06, 0x1A, 0x80]
+        let newTempo: [UInt8] = [0xFF, 0x51, 3, 0x09, 0x89, 0x68]
+        let original = smf(track: first + firstTempo + oldLaterTempo + tail)
+        let edited = try MIDIFileWriter.editingMetadata(in: original, bpm: 96, timeSignature: nil)
+        let expected = [UInt8(0)] + newTempo + first + newTempo + Array(oldLaterTempo.prefix(2)) + newTempo + tail
+        #expect(edited.data == smf(track: expected))
+        let before = try MIDIFileReader.parse(data: original)
+        let after = try MIDIFileReader.parse(data: edited.data)
+        #expect(after.bpm == 96)
+        #expect(after.tickEvents.map(\.absoluteTick) == before.tickEvents.map(\.absoluteTick))
+    }
+
+    @Test func patchesInitialTempoAfterOtherZeroTickEventsWithoutInsertingAnother() throws {
+        let prefix: [UInt8] = [0, 0xFF, 0x06, 1, 65, 0, 0xC0, 4, 0, 5, 0, 0xF0, 1, 0xF7, 0x80, 0]
+        let suffix: [UInt8] = [0, 0xFF, 0x2F, 0]
+        let original = smf(track: prefix + [0xFF, 0x51, 3, 0x07, 0xA1, 0x20] + suffix)
+        let edited = try MIDIFileWriter.editingMetadata(in: original, bpm: 96, timeSignature: nil)
+        #expect(edited.data == smf(track: prefix + [0xFF, 0x51, 3, 0x09, 0x89, 0x68] + suffix))
+    }
+
+    private enum InvalidEditingTrack: CaseIterable {
+        case runningAfterF0, runningAfterF7, runningAfterMeta
+        case missingEnd, nonemptyEnd, dataAfterEnd, tooShort, tooLong
+    }
+
+    @Test(arguments: InvalidEditingTrack.allCases)
+    @MainActor private func editingRejectsMalformedTracksWithoutWritingOriginal(kind: InvalidEditingTrack) async throws {
+        try await withStore(mode: .dialog) { store, _, directory, _ in
+            let note: [UInt8] = [0, 0x90, 60, 90]
+            let off: [UInt8] = [5, 0x80, 60, 0]
+            let end: [UInt8] = [0, 0xFF, 0x2F, 0]
+            let running: [UInt8] = [1, 61, 90]
+            var original: Data
+            switch kind {
+            case .runningAfterF0: original = smf(track: note + [0, 0xF0, 1, 0xF7] + running + off + end)
+            case .runningAfterF7: original = smf(track: note + [0, 0xF7, 1, 0xF7] + running + off + end)
+            case .runningAfterMeta: original = smf(track: note + [0, 0xFF, 0x06, 1, 65] + running + off + end)
+            case .missingEnd: original = smf(track: note + off)
+            case .nonemptyEnd: original = smf(track: note + off + [0, 0xFF, 0x2F, 1, 0])
+            case .dataAfterEnd: original = smf(track: note + end + off)
+            case .tooShort: original = smf(track: note + off + end) + Data(off)
+            case .tooLong:
+                original = smf(track: note + off + end)
+                original[21] += 1
+            }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent("Impromptu_261210_100000.mid")
+            // Register a legitimate file first so even a truncated replacement can be submitted.
+            try smf(track: note + off + end).write(to: url)
+            store.scanDiskFiles()
+            let item = try #require(store.items.first)
+            try original.write(to: url)
+            if kind != .tooLong {
+                #expect(try !MIDIFileReader.parse(url: url).tickEvents.isEmpty)
+            }
+            let result = store.editBPM(itemID: item.id, newBPM: 96,
+                                       timeSignature: .init(numerator: 3, denominator: 4))
+            #expect(throws: MIDIFileReader.ParseError.self) { try result.get() }
+            #expect(try Data(contentsOf: url) == original)
+            #expect(store.items.first?.savedBPM == item.savedBPM)
+            #expect(store.items.first?.timeSignature == item.timeSignature)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func midiEditPreservesExternalChangesAtReplacementAndRollback(changeCommittedFile: Bool) async throws {
+        try await withStore(mode: .auto) { store, _, _, _ in
+            store.startRecording(hostTime: 100)
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 90), hostTime: 110, source: "A")
+            store.receiveMIDI(.noteOn(channel: 0, note: 65, velocity: 90), hostTime: 120, source: "B")
+            store.stopRecording(hostTime: 130)
+            await drainMainQueue()
+            let item = try #require(store.items.first)
+            let urls = item.savedURLs
+            try #require(urls.count == 2)
+            let firstOriginal = try Data(contentsOf: urls[0])
+            let external = MIDIFileWriter.buildSMF(events: [], startHostTime: 0, bpm: 141)
+            let result = store.editBPM(itemID: item.id, newBPM: 96, beforeReplacingEdit: { url in
+                guard url == urls[1] else { return }
+                #expect(try MIDIFileReader.parse(url: urls[0]).bpm == 96)
+                if changeCommittedFile {
+                    try external.write(to: urls[0], options: .atomic)
+                }
+                try external.write(to: url, options: .atomic)
+            })
+            guard case .failure(let error) = result, let error = error as? RecordingStore.EditError else {
+                Issue.record("Expected an external edit conflict")
+                return
+            }
+            if changeCommittedFile {
+                guard case .rollbackConflict(_, let directories) = error else {
+                    Issue.record("Expected rollback to preserve the external edit")
+                    return
+                }
+                let backup = try #require(directories.first).appendingPathComponent("original")
+                #expect(try Data(contentsOf: backup) == firstOriginal)
+                #expect(try Data(contentsOf: urls[0]) == external)
+            } else {
+                guard case .fileChanged = error else {
+                    Issue.record("Expected replacement to preserve the external edit")
+                    return
+                }
+                #expect(try Data(contentsOf: urls[0]) == firstOriginal)
+            }
+            #expect(error.errorDescription != nil)
+            #expect(try Data(contentsOf: urls[1]) == external)
+            #expect(store.items.first?.savedBPM == item.savedBPM)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func invalidMIDIEditLeavesOriginalOnDisk(formatOne: Bool) async throws {
+        try await withStore(mode: .dialog) { store, _, directory, _ in
+            var original = smf(track: [0, 0xFF, 0x2F, 0])
+            if formatOne {
+                original[9] = 1
+            } else {
+                original = smf(track: [0x81, 0x80, 0x80, 0x80, 0x00, 0xFF, 0x2F, 0])
+            }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent("Impromptu_261210_100002.mid")
+            try original.write(to: url)
+            store.scanDiskFiles()
+            let item = try #require(store.items.first)
+            let result = store.editBPM(itemID: item.id, newBPM: 96)
+            #expect(throws: MIDIFileReader.ParseError.self) { try result.get() }
+            #expect(try Data(contentsOf: url) == original)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func multiFileEditPreservesBothOriginalsOnFailure(duringReplacement: Bool) async throws {
+        try await withStore(mode: .auto) { store, _, directory, _ in
+            store.startRecording(hostTime: 100)
+            store.receiveMIDI(.noteOn(channel: 0, note: 60, velocity: 90), hostTime: 110, source: "A")
+            store.receiveMIDI(.noteOn(channel: 0, note: 65, velocity: 90), hostTime: 120, source: "B")
+            store.stopRecording(hostTime: 130)
+            await drainMainQueue()
+            let item = try #require(store.items.first)
+            let urls = item.savedURLs
+            try #require(urls.count == 2)
+            let originals = try urls.map { try Data(contentsOf: $0) }
+            if duringReplacement {
+                // Keep the staged directory searchable after the editor copies the file mode.
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: urls[1].path)
+            }
+
+            var stagedCount = 0
+            let result = store.editBPM(itemID: item.id, newBPM: 96, writeStagedEdit: { data, url in
+                stagedCount += 1
+                if stagedCount == 2 {
+                    #expect(try Data(contentsOf: urls[0]) == originals[0])
+                    if duringReplacement {
+                        // A directory can be staged but cannot rename over the second MIDI file.
+                        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+                        return
+                    }
+                    throw CocoaError(.fileWriteOutOfSpace)
+                }
+                try data.write(to: url, options: .withoutOverwriting)
+            })
+            if duringReplacement {
+                #expect(throws: POSIXError.self) { try result.get() }
+            } else {
+                #expect(throws: CocoaError.self) { try result.get() }
+            }
+            #expect(stagedCount == 2)
+            #expect(try urls.map { try Data(contentsOf: $0) } == originals)
+            #expect(store.items.first?.savedBPM == item.savedBPM)
+            let entries = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            #expect(!entries.contains { $0.hasPrefix(".impromptu-edit-") })
+
+            _ = try store.editBPM(itemID: item.id, newBPM: 96).get()
+            for url in urls {
+                #expect(try MIDIFileReader.parse(url: url).bpm == 96)
+            }
         }
     }
 

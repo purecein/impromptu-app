@@ -3,6 +3,55 @@ import Testing
 @testable import Impromptu
 
 struct SoundFontTests {
+    @Test @MainActor func rescanPreservesAuditionUntilCloseOrFileRemoval() async throws {
+        try await withDirectory { directory in
+            let suite = UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let canonicalFile = directory.appendingPathComponent("Canonical.sf2")
+            let auditionFile = directory.appendingPathComponent("Audition.sf2")
+            try soundFont([.init(bank: 0, program: 1, name: "Canonical")]).write(to: canonicalFile)
+            try soundFont([.init(bank: 0, program: 2, name: "Audition")]).write(to: auditionFile)
+            let fonts = SoundFontManager(defaults: defaults, defaultFolder: directory)
+            await fonts.rescan().value
+
+            let manager = TemplateManager(storageDirectory: directory, userDefaults: defaults)
+            var template = manager.getDefault()
+            let canonical = PresetRef(fontId: "Canonical", bank: 0, program: 1, name: "Canonical")
+            let audition = PresetRef(fontId: "Audition", bank: 0, program: 2, name: "Audition")
+            template.tracks[0].preset = canonical
+            try manager.save(template)
+            var loads: [ResolvedSoundFontPreset] = []
+            let preview = TemplatePresetPreview(fonts: fonts) { preset in
+                loads.append(preset)
+                return .loaded(preset)
+            }
+            let store = RecordingStore(templateManager: manager, saveDirectory: directory, saveMode: .dialog,
+                                       resolvePreset: fonts.resolve, applyLivePreset: preview.applyCanonical)
+            preview.attach(to: store)
+            fonts.onScanCompleted = { [weak store] in
+                guard let store else { return }
+                AppServices.refreshPresetAfterSoundFontScan(store: store, lastSamplerLoad: loads.last)
+            }
+
+            let editor = UUID()
+            preview.select(audition, editor: editor)
+            let count = loads.count
+            await fonts.rescan().value
+            #expect(loads.count == count)
+            #expect(loads.last?.reference == audition)
+            #expect(preview.result(for: audition, editor: editor)?.applied?.reference == audition)
+            preview.close(editor: editor)
+            #expect(loads.last?.reference == canonical)
+
+            preview.select(audition, editor: editor)
+            try FileManager.default.removeItem(at: auditionFile)
+            await fonts.rescan().value
+            #expect(loads.last?.reference == canonical)
+            #expect(preview.result(for: audition, editor: editor) == nil)
+        }
+    }
+
     @Test @MainActor func rejectsMalformedChunksAndBoundsVisits() async throws {
         try await withDirectory { directory in
             let pdta = Data("pdta".utf8)
@@ -45,7 +94,9 @@ struct SoundFontTests {
 
     @Test @MainActor func scansOnlyTopLevelSF2AndCountsMalformedFiles() async throws {
         try await withDirectory { directory in
-            let settings = try #require(UserDefaults(suiteName: UUID().uuidString))
+            let suite = UUID().uuidString
+            let settings = try #require(UserDefaults(suiteName: suite))
+            defer { settings.removePersistentDomain(forName: suite) }
             let generatedDefault = directory.appendingPathComponent("Default")
             let manager = SoundFontManager(defaults: settings, defaultFolder: generatedDefault)
             await manager.rescan().value
@@ -110,7 +161,9 @@ struct SoundFontTests {
 
     @Test @MainActor func missingCustomFolderFallsBackAndOnlyDefaultFolderIsRecreated() async throws {
         try await withDirectory { directory in
-            let settings = try #require(UserDefaults(suiteName: UUID().uuidString))
+            let suite = UUID().uuidString
+            let settings = try #require(UserDefaults(suiteName: suite))
+            defer { settings.removePersistentDomain(forName: suite) }
             let generatedDefault = directory.appendingPathComponent("Default")
             let custom = directory.appendingPathComponent("Custom")
             try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
@@ -224,7 +277,9 @@ struct SoundFontTests {
 
     @Test @MainActor func noteReachesLiveOutputAndCaptureDuringBlockedPresetLoad() async throws {
         try await withDirectory { directory in
-            let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+            let suite = UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
             let manager = TemplateManager(storageDirectory: directory, userDefaults: defaults)
             var template = manager.getDefault()
             template.recordingStartMode = .firstNote
@@ -264,7 +319,9 @@ struct SoundFontTests {
     @Test(arguments: [false, true])
     @MainActor func waitingStopSurvivesImmediateTemplateSwitch(duringLoad: Bool) async throws {
         try await withDirectory { directory in
-            let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+            let suite = UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
             let manager = TemplateManager(storageDirectory: directory, userDefaults: defaults)
             var template = manager.getDefault()
             template.recordingStartMode = .firstNote
@@ -309,7 +366,9 @@ struct SoundFontTests {
     @Test(arguments: [false, true])
     @MainActor func loadFailureCorrectsOnlyTakesStartedWithThatPreset(dlsFails: Bool) async throws {
         try await withDirectory { directory in
-            let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+            let suite = UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
             let manager = TemplateManager(storageDirectory: directory, userDefaults: defaults)
             var template = manager.getDefault()
             template.recordingStartMode = .immediate
@@ -401,7 +460,9 @@ struct SoundFontTests {
     @Test(arguments: [RecordingStartMode.immediate, .firstNote])
     @MainActor func recordsResolvedPresetAndPreservesMetadataWhenEditingBPM(mode: RecordingStartMode) async throws {
         try await withDirectory { directory in
-            let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+            let suite = UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
             let manager = TemplateManager(storageDirectory: directory.appendingPathComponent("Templates"),
                                           userDefaults: defaults)
             let fontID = "Pipe|and=Equals"

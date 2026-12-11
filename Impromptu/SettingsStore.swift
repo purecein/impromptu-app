@@ -60,8 +60,8 @@ final class SettingsStore: ObservableObject {
 
         var displayName: String {
             switch kind {
-            case .note: return "Note \(number) (\(Self.noteName(number)))"
-            case .cc:   return "CC #\(number)"
+            case .note: return String(localized: "trigger.event.note \(Int(number)) \(Self.noteName(number))")
+            case .cc:   return String(localized: "trigger.event.cc \(Int(number))")
             }
         }
 
@@ -158,14 +158,19 @@ final class SettingsStore: ObservableObject {
 
     @MainActor
     func cancelLearning() {
+        guard learningTarget != nil else { return }
         learningTarget = nil
         midiRoutingDidChange.send()
     }
 
     /// Apply only to the request that was active when the callback classified the input.
     @MainActor
-    func learnTrigger(_ trigger: TriggerEvent, for target: LearningTarget) {
+    func learnTrigger(_ trigger: TriggerEvent?, for target: LearningTarget) {
         guard learningTarget?.id == target.id else { return }
+        guard let trigger else {
+            cancelLearning()
+            return
+        }
         let source = target.sourceName
         var triggers = self.triggers(for: source) ?? DeviceTriggers()
         switch target.role {

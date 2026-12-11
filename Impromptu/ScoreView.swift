@@ -176,6 +176,11 @@ struct ScoreView: NSViewRepresentable {
         }
     }
 
+    private static func escapedHTMLText(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+    }
+
     // MARK: - HTML template
 
     /// 번들의 vexflow.js를 로드하고 renderScore(jsonStr) 함수를 노출하는 HTML.
@@ -200,6 +205,8 @@ struct ScoreView: NSViewRepresentable {
     <body>
       <div id="score"></div>
       <div id="err"></div>
+      <template id="empty-score-message"><p style="color:#aaa;padding:12px;font:12px sans-serif">\(escapedHTMLText(String(localized: "score.render.no_notes")))</p></template>
+      <template id="score-render-error">\(escapedHTMLText(String(localized: "score.render.error")))</template>
       <script src="vexflow.js"></script>
       <script>
     (() => {
@@ -373,7 +380,7 @@ struct ScoreView: NSViewRepresentable {
         const VF = Vex.Flow;
         if (!data.measures.length) {
           renderer = undefined;
-          div.innerHTML = '<p style="color:#aaa;padding:12px;font:12px sans-serif">음표 없음</p>';
+          div.innerHTML = document.getElementById('empty-score-message').innerHTML;
           return;
         }
         const meter = data.timeSignature;
@@ -406,7 +413,7 @@ struct ScoreView: NSViewRepresentable {
       } catch (e) {
         // An interrupted draw can leave the context's group or style stack unbalanced.
         renderer = undefined;
-        errDiv.textContent = 'ScoreView error: ' + e.message;
+        errDiv.textContent = document.getElementById('score-render-error').content.textContent + ' ' + e.message;
         console.error(e);
       }
     }
@@ -570,37 +577,41 @@ enum ScorePDFLayout {
 }
 
 @MainActor
-final class ScorePDFExporter: NSObject, WKNavigationDelegate {
-    private var loading: CheckedContinuation<Void, any Error>?
+final class ScorePDFExporter: NSObject, WKNavigationDelegate, ScorePDFExporting {
+    private var webView: WKWebView?
+    private var finishNavigation: ((Result<Void, any Error>) -> Void)?
+    private var failPending: ((any Error) -> Void)?
 
     static func pdf(json: String, title: String) async throws -> Data {
+        let exporter = ScorePDFExporter()
+        return try await withTaskCancellationHandler {
+            try await exporter.pdf(json: json, title: title)
+        } onCancel: {
+            Task { @MainActor in exporter.cancel() }
+        }
+    }
+
+    func pdf(json: String, title: String) async throws -> Data {
+        try Task.checkCancellation()
         let size = CGSize(width: ScorePDFLayout.width, height: ScorePDFLayout.height)
         let rect = CGRect(origin: .zero, size: size)
-        let webConfiguration = WKWebViewConfiguration()
-        webConfiguration.websiteDataStore = .nonPersistent()
         // WebKit can round its capture rectangle to whole pixels. Keep that rounding
         // outside the A4 layout, then place the capture against the top-left of A4.
         let captureRect = rect.integral
-        let webView = WKWebView(frame: captureRect, configuration: webConfiguration)
-        webView.pageZoom = 1
-        let exporter = ScorePDFExporter()
-        webView.appearance = NSAppearance(named: .aqua)
-        webView.navigationDelegate = exporter
-        defer {
-            webView.stopLoading()
-            webView.navigationDelegate = nil
-            withExtendedLifetime(exporter) {}
-        }
+        configureWebView(frame: captureRect)
+        defer { cancel() }
 
-        try await withCheckedThrowingContinuation { continuation in
-            exporter.loading = continuation
+        let _: Void = try await runWebKit { webView, finish in
+            self.finishNavigation = finish
             if webView.loadHTMLString(ScoreView.htmlTemplate, baseURL: Bundle.main.resourceURL) == nil {
-                exporter.finishLoading(.failure(CocoaError(.fileReadUnknown)))
+                self.navigationFinished(.failure(CocoaError(.fileReadUnknown)))
             }
         }
-        let result = try await webView.callAsyncJavaScript(
-            "return window.prepareScorePDF(json);", arguments: ["json": json], in: nil, contentWorld: .page
-        )
+        let result: Any = try await runWebKit { webView, finish in
+            webView.callAsyncJavaScript("return window.prepareScorePDF(json);",
+                                        arguments: ["json": json], in: nil, in: .page,
+                                        completionHandler: finish)
+        }
         guard let encoded = result as? String else { throw CocoaError(.fileReadCorruptFile) }
         let metrics = try JSONDecoder().decode(ScorePDFLayout.Metrics.self, from: Data(encoded.utf8))
         let pages = ScorePDFLayout.pages(for: metrics)
@@ -614,15 +625,20 @@ final class ScorePDFExporter: NSObject, WKNavigationDelegate {
         let config = WKPDFConfiguration()
         config.rect = captureRect
         for (index, page) in pages.enumerated() {
+            try Task.checkCancellation()
             let layout = try JSONEncoder().encode(page)
-            _ = try await webView.callAsyncJavaScript(
-                "return window.renderScorePDFPage(JSON.parse(layout), title, width, height, margin);",
-                arguments: ["layout": String(decoding: layout, as: UTF8.self),
-                            "title": index == 0 ? title as Any : NSNull(),
-                            "width": rect.width, "height": rect.height, "margin": ScorePDFLayout.margin],
-                in: nil, contentWorld: .page
-            )
-            let data = try await webView.pdf(configuration: config)
+            let _: Any = try await runWebKit { webView, finish in
+                webView.callAsyncJavaScript(
+                    "return window.renderScorePDFPage(JSON.parse(layout), title, width, height, margin);",
+                    arguments: ["layout": String(decoding: layout, as: UTF8.self),
+                                "title": index == 0 ? title as Any : NSNull(),
+                                "width": rect.width, "height": rect.height, "margin": ScorePDFLayout.margin],
+                    in: nil, in: .page, completionHandler: finish
+                )
+            }
+            let data: Data = try await runWebKit { webView, finish in
+                webView.createPDF(configuration: config, completionHandler: finish)
+            }
             guard let provider = CGDataProvider(data: data as CFData),
                   let rendered = CGPDFDocument(provider), rendered.numberOfPages == 1,
                   let renderedPage = rendered.page(at: 1) else {
@@ -642,29 +658,72 @@ final class ScorePDFExporter: NSObject, WKNavigationDelegate {
             context.endPDFPage()
         }
         context.closePDF()
+        try Task.checkCancellation()
         return output as Data
     }
 
+    private func configureWebView(frame: CGRect) {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: frame, configuration: configuration)
+        webView.pageZoom = 1
+        webView.appearance = NSAppearance(named: .aqua)
+        webView.navigationDelegate = self
+        self.webView = webView
+    }
+
+    func cancel() {
+        finishNavigation = nil
+        webView?.navigationDelegate = nil
+        webView?.stopLoading()
+        webView = nil
+        failPending?(CancellationError())
+    }
+
+    // WebKit's async methods do not cancel their callbacks. Only the exporter owns
+    // the view across suspension, so closing can drop it and resume the task at once.
+    private func runWebKit<Value>(
+        _ start: (WKWebView, @escaping @MainActor @Sendable (Result<Value, any Error>) -> Void) -> Void
+    ) async throws -> Value {
+        try Task.checkCancellation()
+        let value: Value = try await withCheckedThrowingContinuation { continuation in
+            guard let webView else {
+                continuation.resume(throwing: CancellationError())
+                return
+            }
+            let finish: @MainActor @Sendable (Result<Value, any Error>) -> Void = { [weak self] result in
+                guard let self, self.failPending != nil else { return }
+                self.failPending = nil
+                continuation.resume(with: result)
+            }
+            failPending = { finish(.failure($0)) }
+            start(webView, finish)
+        }
+        try Task.checkCancellation()
+        return value
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        finishLoading(.success(()))
+        navigationFinished(.success(()))
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
-        finishLoading(.failure(error))
+        navigationFinished(.failure(error))
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
                  withError error: any Error) {
-        finishLoading(.failure(error))
+        navigationFinished(.failure(error))
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        finishLoading(.failure(CocoaError(.fileReadUnknown)))
+        finishNavigation = nil
+        failPending?(CocoaError(.fileReadUnknown))
     }
 
-    private func finishLoading(_ result: Result<Void, any Error>) {
-        let continuation = loading
-        loading = nil
-        continuation?.resume(with: result)
+    private func navigationFinished(_ result: Result<Void, any Error>) {
+        let finish = finishNavigation
+        finishNavigation = nil
+        finish?(result)
     }
 }

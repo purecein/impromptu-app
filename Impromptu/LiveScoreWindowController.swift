@@ -1,4 +1,3 @@
-import AVFoundation
 import SwiftUI
 import WebKit
 
@@ -103,13 +102,14 @@ final class LiveScoreWindowController {
             return
         }
 
-        let events = tracks.flatMap { source, events in
-            events.compactMap { timed in
-                LiveScoreFeed.Event(timed.event, elapsedHostTime: timed.hostTime - min(origin, timed.hostTime),
-                                    source: source)
+        let tickTracks = tracks.keys.sorted().compactMap { tracks[$0] }.map { events in
+            events.map { timed in
+                TickedMIDIEvent(event: timed.event, absoluteTick: LiveScoreEngine.ticks(
+                    timed.hostTime - min(origin, timed.hostTime), bpm: sessionBPM
+                ))
             }
         }
-        let json = LiveScoreEngine.finalJSON(events: events, savedBPM: sessionBPM, meter: meter)
+        let json = LiveScoreEngine.finalJSON(tracks: tickTracks, savedBPM: sessionBPM, meter: meter)
         window.updateLiveScore(.finished(json: json, bpm: sessionBPM, item: item?.isSaved == false ? item : nil))
     }
 
@@ -121,18 +121,15 @@ final class LiveScoreWindowController {
     static func savedFrame(_ item: RecordingItem) -> LiveScoreWindowFrame? {
         guard let bpm = item.savedBPM, !item.savedURLs.isEmpty else { return nil }
         // A multi-port take stores one SMF per source. Pair notes using each file's saved ticks.
-        var events: [LiveScoreFeed.Event] = []
+        var tracks: [[TickedMIDIEvent]] = []
         for url in item.savedURLs {
             guard let file = try? MIDIFileReader.parse(url: url), file.ppqn > 0 else { return nil }
-            let secondsPerTick = 60 / (Double(max(bpm, 1)) * Double(file.ppqn))
-            for tick in file.tickEvents {
-                let elapsed = AVAudioTime.hostTime(forSeconds: Double(tick.absoluteTick) * secondsPerTick)
-                if let note = LiveScoreFeed.Event(tick.event, elapsedHostTime: elapsed, source: url.path) {
-                    events.append(note)
-                }
-            }
+            tracks.append(file.tickEvents.map {
+                TickedMIDIEvent(event: $0.event,
+                                absoluteTick: LiveScoreEngine.finalTick($0.absoluteTick, ppqn: file.ppqn))
+            })
         }
-        let json = LiveScoreEngine.finalJSON(events: events, savedBPM: bpm, meter: item.timeSignature)
+        let json = LiveScoreEngine.finalJSON(tracks: tracks, savedBPM: bpm, meter: item.timeSignature)
         return .finished(json: json, bpm: bpm, item: item)
     }
 }

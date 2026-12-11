@@ -103,11 +103,13 @@ struct TemplateDraft: Equatable {
 @Observable
 final class TemplateEditorState {
     private(set) var original: TemplateDraft
+    private(set) var base: Template?
     var draft: TemplateDraft
 
-    init(_ template: Template) {
+    init(_ template: Template, isNew: Bool = false) {
         let initial = TemplateDraft(template)
         original = initial
+        base = isNew ? nil : template
         draft = initial
     }
 
@@ -120,8 +122,13 @@ final class TemplateEditorState {
     }
 
     func recordSaveBeforeDefaultChange(_ saved: Template) {
+        reload(saved)
+        draft.template.isDefault = true
+    }
+
+    func reload(_ saved: Template) {
+        base = saved
         original = TemplateDraft(saved)
         draft = original
-        draft.template.isDefault = true
     }
 }

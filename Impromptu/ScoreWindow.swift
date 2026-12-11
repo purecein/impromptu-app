@@ -10,6 +10,61 @@ import UniformTypeIdentifiers
 final class ScoreWebViewHolder {
     weak var window: NSWindow?
     var finalFrameID: UUID?
+    let pdfExport = ScorePDFExportController()
+}
+
+@MainActor
+protocol ScorePDFExporting: AnyObject {
+    func pdf(json: String, title: String) async throws -> Data
+    func cancel()
+}
+
+@MainActor
+@Observable
+final class ScorePDFExportController {
+    private let makeExporter: () -> any ScorePDFExporting
+    @ObservationIgnored private var exporter: (any ScorePDFExporting)?
+    private(set) var task: Task<Void, Never>?
+    private(set) var isClosed = false
+
+    convenience init() {
+        self.init(makeExporter: { ScorePDFExporter() })
+    }
+
+    init(makeExporter: @escaping () -> any ScorePDFExporting) {
+        self.makeExporter = makeExporter
+    }
+
+    var isExporting: Bool { task != nil }
+
+    func start(json: String, title: String, isCurrent: @escaping () -> Bool = { true },
+               completion: @escaping (Result<Data, any Error>) -> Void) {
+        guard !isClosed, !isExporting, isCurrent() else { return }
+        let exporter = makeExporter()
+        self.exporter = exporter
+        task = Task { [weak self] in
+            let result: Result<Data, any Error>
+            do {
+                try Task.checkCancellation()
+                result = .success(try await exporter.pdf(json: json, title: title))
+            } catch {
+                result = .failure(error)
+            }
+            guard let self, !self.isClosed, !Task.isCancelled else { return }
+            self.exporter = nil
+            self.task = nil
+            guard isCurrent() else { return }
+            completion(result)
+        }
+    }
+
+    func close() {
+        isClosed = true
+        task?.cancel()
+        exporter?.cancel()
+        exporter = nil
+        task = nil
+    }
 }
 
 @MainActor
@@ -35,7 +90,10 @@ final class FileScoreState {
     private let defaults: UserDefaults
     private var file: MIDIParseResult?
     private var original: Presentation?
-    private(set) var presentation: Presentation?
+    private(set) var generation: UInt64 = 0
+    private(set) var presentation: Presentation? {
+        didSet { generation += 1 }
+    }
     private(set) var appliedGrid: ScoreCleanup.Grid?
 
     init(defaults: UserDefaults = .standard) {
@@ -187,7 +245,10 @@ private final class ScoreWindowController: NSWindowController, NSWindowDelegate,
         window?.makeKeyAndOrderFront(nil)
     }
 
-    func windowWillClose(_ notification: Notification) { onClose() }
+    func windowWillClose(_ notification: Notification) {
+        holder.pdfExport.close()
+        onClose()
+    }
 
     private static func makeWindow(content: NSViewController, title: String, frameName: String) -> NSWindow {
         let window = NSWindow(contentViewController: content)
@@ -269,7 +330,7 @@ struct ScoreWindowContent: View {
                     .lineLimit(1)
                 HStack(spacing: 8) {
                     if let bpm {
-                        Text("\(bpm) BPM")
+                        Text("templates.list.bpm \(bpm)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -348,6 +409,7 @@ struct ScoreWindowContent: View {
             ScorePDFExportButton(item: item?.isSaved == true ? item : nil,
                                  json: presentation?.json ?? finishedScoreJSON,
                                  bpm: presentation?.treble.bpm ?? item?.savedBPM ?? 120, holder: holder,
+                                 fileScore: fileScore, fileGeneration: fileScore.generation,
                                  savedFrameID: holder.finalFrameID)
                 .id(holder.finalFrameID)
             if case .file = source {
@@ -426,10 +488,17 @@ private struct ScorePDFExportButton: View {
     let json: String?
     let bpm: Int
     let holder: ScoreWebViewHolder
+    let fileScore: FileScoreState
+    let fileGeneration: UInt64
     let savedFrameID: UUID?
 
-    @State private var isExporting = false
     @State private var exportError: String?
+
+    private var isExporting: Bool { holder.pdfExport.isExporting }
+    private var isCurrent: Bool {
+        if let savedFrameID { return holder.finalFrameID == savedFrameID }
+        return fileScore.generation == fileGeneration
+    }
 
     var body: some View {
         Button {
@@ -453,18 +522,16 @@ private struct ScorePDFExportButton: View {
     }
 
     private func exportPDF() {
-        guard let item, let json else { return }
+        guard let item, let json, !isExporting, !holder.pdfExport.isClosed else { return }
         let stem = item.savedURLs.first?.deletingPathExtension().lastPathComponent ?? item.displayName
-        let title = "\(stem) · \(bpm) BPM"
-        isExporting = true
+        let title = String(localized: "score.export.pdf.title \(stem) \(bpm)")
         exportError = nil
-        Task { @MainActor in
-            defer { isExporting = false }
-            do {
-                let data = try await ScorePDFExporter.pdf(json: json, title: title)
-                guard holder.window?.isVisible == true, holder.finalFrameID == savedFrameID else { return }
+        holder.pdfExport.start(json: json, title: title, isCurrent: { isCurrent }) { result in
+            switch result {
+            case .success(let data):
+                guard holder.window?.isVisible == true else { return }
                 runSavePanel(data: data, item: item)
-            } catch {
+            case .failure(let error):
                 exportError = String(format: String(localized: "score.export.error.convert"), error.localizedDescription)
             }
         }
@@ -481,22 +548,15 @@ private struct ScorePDFExportButton: View {
             ?? item.displayName
         panel.nameFieldStringValue = "\(stem).pdf"
 
-        let parentWindow = holder.window ?? NSApp.keyWindow
-        let doSave = { (response: NSApplication.ModalResponse) in
-            guard response == .OK, let url = panel.url else { return }
+        guard let parentWindow = holder.window else { return }
+        panel.beginSheetModal(for: parentWindow) { response in
+            guard !holder.pdfExport.isClosed, isCurrent,
+                  response == .OK, let url = panel.url else { return }
             do {
                 try data.write(to: url, options: .atomic)
             } catch {
-                DispatchQueue.main.async {
-                    self.exportError = String(format: String(localized: "score.export.error.save"), error.localizedDescription)
-                }
+                exportError = String(format: String(localized: "score.export.error.save"), error.localizedDescription)
             }
-        }
-
-        if let pw = parentWindow {
-            panel.beginSheetModal(for: pw, completionHandler: doSave)
-        } else {
-            panel.begin(completionHandler: doSave)
         }
     }
 }

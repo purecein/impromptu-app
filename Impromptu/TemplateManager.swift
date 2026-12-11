@@ -12,6 +12,7 @@ final class TemplateManager {
         case invalidTrackCount(UUID)
         case duplicateTemplateIDs
         case unreadableFile
+        case editConflict(Template?)
     }
 
     private static let defaultTemplateKey = "defaultTemplateId"
@@ -72,6 +73,12 @@ final class TemplateManager {
             next.append(updated)
         }
         try commit(next, defaultID: defaultID)
+    }
+
+    func save(_ template: Template, replacing expected: Template?) throws {
+        let current = templates.first { $0.id == template.id }
+        guard current == expected else { throw StorageError.editConflict(current) }
+        try save(template)
     }
 
     func delete(_ id: UUID) throws {

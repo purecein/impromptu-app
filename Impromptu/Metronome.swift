@@ -39,7 +39,13 @@ final class Metronome {
     func setGrid(_ grid: MetronomeGrid?) {
         dispatchPrecondition(condition: .onQueue(.main))
         guard grid != self.grid else { return }
-        if let grid, grid.isRetimed, self.grid != nil {
+        if let grid, Self.replaceClicks(restoring: grid, from: self.grid,
+                                        scheduled: scheduledClicks.map { ($0.hostTime, $0.accent) },
+                                        now: mach_absolute_time, cancel: clearClick) {
+            self.grid = grid
+            nextBeat = grid.firstBeat(atOrAfter: mach_absolute_time())
+            refill()
+        } else if let grid, grid.isRetimed, self.grid != nil {
             self.grid = grid
             replacePendingClicks(from: grid.origin)
             nextBeat = 0
@@ -49,6 +55,21 @@ final class Metronome {
             self.grid = grid
             resume()
         }
+    }
+
+    static func replaceClicks(
+        restoring grid: MetronomeGrid, from previous: MetronomeGrid?,
+        scheduled: [(hostTime: UInt64?, accent: MetronomeGrid.Accent?)],
+        now: () -> UInt64, cancel: (Int) -> Void
+    ) -> Bool {
+        guard let previous, previous.isRetimed, grid.origin < previous.origin else { return false }
+        for (index, click) in scheduled.enumerated() {
+            guard let time = click.hostTime, time >= previous.origin else { continue }
+            let beat = grid.firstBeat(atOrAfter: time)
+            if grid.hostTime(forBeat: beat) == time, grid.accent(forBeat: beat) == click.accent { continue }
+            if time > now() { cancel(index) }
+        }
+        return true
     }
 
     private func replacePendingClicks(from origin: UInt64) {

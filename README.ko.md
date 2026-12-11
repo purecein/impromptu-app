@@ -8,12 +8,14 @@ Impromptu는 macOS 메뉴바에 상주하는 경량 MIDI 레코더입니다. MID
 
 ## 기능
 
-- 🎹 **빠른 레코딩** — 메뉴바, 키보드 단축키, 또는 MIDI 컨트롤러의 물리 버튼으로 시작·종료 (MIDI Learn 지원)
-- 💾 **표준 MIDI 파일** — SMF Format 0, 480 PPQN으로 저장. 모든 DAW와 완벽 호환
-- 🎵 **앱 내 재생** — SF2 사운드폰트로 즉시 재생 확인
-- 🎼 **악보 뷰어** — 녹음 파일을 악보로 미리보기 (VexFlow 렌더링, PDF 내보내기)
-- 🎛️ **악기 · 사운드폰트 선택** — GM 128종 악기 지원. 앱 내 설정에서 GeneralUser GS 또는 Salamander Grand Piano 다운로드 가능
-- ⚙️ **유연한 저장 방식** — 레코딩 종료 후 BPM 입력 다이얼로그, 또는 기본 BPM으로 자동 저장
+- 🗂️ **레코딩 템플릿** — BPM · 박자 · 메트로놈 · 시작 방식 · 사운드폰트 프리셋 · 실시간 악보 모드를 한 번에 저장하고, 자주 쓰는 템플릿을 기본으로 지정
+- 🎹 **빠른 레코딩** — 메뉴바, 키보드 단축키, MIDI Learn 트리거로 조작. 즉시 시작하거나 대기했다가 첫 노트를 감지하면 녹음 시작
+- ⏱️ **메트로놈 · BPM 노브** — 첫 노트 감지 모드에서 메트로놈을 켜면 첫 노트가 속한 마디의 시작에 녹음을 정렬. MPK mini IV의 BPM 노브 같은 MIDI 컨트롤러 노브로 녹음 전 BPM 조절
+- 🎚️ **MIDI 포트** — 설정 → MIDI에서 입력 활동을 확인하고, 포트별로 켜기·끄기와 시작·종료 트리거 지정
+- 💾 **표준 MIDI 파일** — SMF Format 0, 480 PPQN으로 박자표를 함께 기록. 저장 시 BPM · 박자를 확인하거나 세션 설정으로 자동 저장하고, 저장 후 두 값 모두 편집 가능
+- 🎵 **사운드폰트 · 앱 내 재생** — SF2 폴더를 지정하고 템플릿 편집기에서 프리셋 선택 · 미리듣기. 기본 음원은 macOS 내장 DLS이며, 저장한 녹음은 앱에서 바로 재생
+- 🎼 **실시간 악보 · 내보내기** — 연주 중 미니 · 전체 악보 표시. 저장한 녹음은 악보 뷰어에서 여러 줄 · 여러 페이지의 A4 PDF 또는 MusicXML로 내보내기
+- 🎶 **노트 정리** — 악보 뷰어에서 음을 격자에 맞추고 양손으로 분리. 정리 결과는 악보 내보내기에 반영되며 MIDI 원본은 유지
 - 🔇 **메뉴바 전용** — Dock 아이콘 없음. 필요할 때만 꺼내 쓰는 방해 없는 구조
 
 ---
@@ -28,10 +30,16 @@ Impromptu는 macOS 메뉴바에 상주하는 경량 MIDI 레코더입니다. MID
 
 | 항목 | 요구 사양 |
 |---|---|
-| macOS | 13 Ventura 이상 |
+| macOS | **최소 macOS 14 (Sonoma)** |
 | 아키텍처 | Universal (Apple Silicon + Intel) |
 | Xcode | 15 이상 |
 | MIDI 기기 | USB 연결 클래스 컴플라이언트 MIDI 컨트롤러 |
+
+---
+
+## 설치
+
+[GitHub Releases](https://github.com/purecein/impromptu-app/releases)에서 DMG를 내려받아 열고, Impromptu를 응용 프로그램 폴더로 드래그하세요.
 
 ---
 
@@ -106,27 +114,26 @@ chmod +x .git/hooks/pre-commit
 
 ## 사운드폰트
 
-Impromptu는 사운드폰트를 번들에 포함하지 않습니다. **설정 → 사운드폰트** 탭에서 직접 다운로드하세요:
+기본 음원은 macOS 내장 DLS입니다. SF2를 쓰려면 **설정 → 사운드폰트**에서 폴더를 지정하고, 안내된 사이트에서 내려받은 `.sf2` 파일을 폴더에 넣은 뒤 **다시 스캔**을 누르세요.
 
 | 사운드폰트 | 용량 | 라이선스 | 특징 |
 |---|---|---|---|
 | **GeneralUser GS** | 약 30 MB | 무료, 상업 배포 가능 | GM 128종 악기 전체 포함 |
 | **Salamander Grand Piano** | 약 800 MB | CC BY 3.0 | 고품질 그랜드 피아노 전용 |
 
-사운드폰트가 설치되지 않은 경우 macOS 내장 DLS 신디사이저로 폴백 재생합니다 (음질 낮음).
+템플릿 편집기에서 사운드폰트와 프리셋을 고르세요. 저장하기 전에 MIDI 건반을 연주해 선택한 프리셋을 미리 들을 수 있습니다.
 
 ---
 
 ## MIDI 트리거 설정 (MIDI Learn)
 
-MIDI 컨트롤러의 어떤 CC 이벤트나 노트든 레코딩 시작·종료 트리거로 지정할 수 있습니다:
+**설정 → MIDI**의 입력 표시로 컨트롤러 신호가 들어오는 포트를 확인하세요. 포트마다 입력을 켜거나 끄고, MIDI Learn으로 트리거를 따로 지정할 수 있습니다.
 
-1. **설정 → MIDI** 탭 열기
-2. *시작* 또는 *종료* 옆의 **감지** 버튼 클릭
-3. 컨트롤러에서 원하는 버튼 또는 건반 누르기
-4. CC/노트 번호가 자동으로 저장됨
+1. **설정 → MIDI**에서 사용할 포트를 찾으세요.
+2. *시작* 또는 *종료* 옆의 **감지**를 누르세요.
+3. 컨트롤러에서 원하는 버튼 또는 건반을 누르면 CC 또는 노트 번호가 자동으로 저장됩니다.
 
-장치별로, 시작과 종료를 서로 다른 버튼에 개별 지정할 수 있습니다.
+BPM을 조절하려면 해당 포트의 *BPM 노브* 옆에서 **감지**를 누르고 노브를 돌리세요. 예를 들어 MPK mini IV의 BPM 노브(CC 31)를 지정할 수 있습니다.
 
 ---
 
@@ -136,14 +143,17 @@ MIDI 컨트롤러의 어떤 CC 이벤트나 노트든 레코딩 시작·종료 �
 CoreMIDI 입력
     └─▶ MIDIManager          — 패킷 파싱, 장치 핫플러그 감지
            └─▶ AppServices   — 라우팅 허브 (오디오 + 레코딩 + 트리거)
-                  ├─▶ AudioEngine          — AVAudioUnitSampler (라이브 + 재생 이중 구조)
-                  ├─▶ RecordingStore       — 이벤트 버퍼 → SMF 파일 (NSLock 스레드 안전)
-                  └─▶ MIDIPlayer           — 백그라운드 Task 재생 스케줄러
+                  ├─▶ AudioEngine        — AVAudioUnitSampler (라이브 + 재생 이중 구조)
+                  ├─▶ RecordingStore     — 세션 상태 · SMF 저장
+                  │      ├─▶ RecordingMIDIInput — 트리거 · 이벤트 캡처
+                  │      └─▶ 실시간 악보 — LiveScoreEngine으로 노트 입력 렌더링
+                  └─▶ MIDIPlayer         — 백그라운드 Task 재생 스케줄러
 
 SMF 파일
-    └─▶ MIDIFileReader       — tick 이벤트·BPM·악기 메타 파싱
-           └─▶ ScoreRenderer — MIDI tick → VexFlow JSON (5단계 파이프라인)
-                  └─▶ ScoreView (WKWebView) — SVG 악보 렌더링
+    └─▶ MIDIFileReader       — tick 이벤트 · BPM · 박자 · 프리셋 메타데이터 파싱
+           └─▶ ScoreRenderer — MIDI tick → 악보 데이터
+                  ├─▶ ScoreView (WKWebView) — SVG 악보 · PDF 렌더링
+                  └─▶ MusicXMLWriter       — MusicXML 내보내기
 ```
 
 **주요 기술 결정사항:**
@@ -152,7 +162,7 @@ SMF 파일
 - **480 PPQN** — Logic Pro 기본 그리드 해상도와 동일
 - **이중 AVAudioUnitSampler** — 라이브 입력용과 파일 재생용을 분리해 재생 중에도 라이브 악기 설정이 유지됨
 - **양자화 이전 화음 그룹핑** — raw tick 공간(30 tick 임계값)에서 화음을 묶은 뒤 양자화 수행. 순서가 바뀌면 양자화 후 모든 onset이 120의 배수가 되어 화음 감지가 깨짐
-- **VexFlow 4 UMD 번들** — WKWebView에서 `baseURL` 방식으로 로드. JSON은 Base64로 전달해 따옴표·이스케이프 문제 회피
+- **VexFlow 4 UMD 번들** — `WKWebView`에서 로드하고 악보 JSON은 JavaScript 인자로 전달
 
 ---
 
@@ -161,11 +171,11 @@ SMF 파일
 | 구성 요소 | 기술 |
 |---|---|
 | 언어 | Swift 5 |
-| UI | SwiftUI (macOS 13+) |
+| UI | SwiftUI (macOS 14+) |
 | MIDI I/O | CoreMIDI |
 | 오디오 엔진 | AVFoundation — `AVAudioUnitSampler` |
 | 악보 렌더링 | [VexFlow 4](https://www.vexflow.com) + WebKit |
-| 설정 저장 | UserDefaults |
+| 설정 저장 | UserDefaults · JSON 템플릿 |
 | 외부 패키지 | 없음 (Swift Package 미사용) |
 
 ---
@@ -184,16 +194,20 @@ Impromptu/
 │
 ├── AudioEngine.swift        # 이중 AVAudioUnitSampler
 ├── MIDIPlayer.swift         # 파일 재생 스케줄러
-├── SoundFont.swift          # SoundFont 모델
-├── SoundFontDownloader.swift# SF2 다운로드 및 관리
+├── SoundFontManager.swift    # SF2 폴더 스캔 · 프리셋 목록
 ├── InstrumentList.swift     # GM 악기 카탈로그
 │
 ├── RecordingStore.swift     # 레코딩 상태, 파일 저장 흐름
 ├── RecordingItem.swift      # 레코딩 항목 모델 + 메타데이터
+├── TemplateManager.swift    # 레코딩 템플릿 · 기본 템플릿 지정
+├── Metronome.swift          # 메트로놈 클릭 스케줄링
 │
 ├── ScoreRenderer.swift      # MIDI tick → VexFlow JSON
 ├── ScoreView.swift          # WKWebView NSViewRepresentable
-├── ScoreWindow.swift        # 레코딩별 NSWindow + PDF 내보내기
+├── ScoreWindow.swift        # 녹음별 악보 · 내보내기
+├── LiveScoreEngine.swift    # 실시간 악보 생성
+├── ScoreCleanup.swift       # 격자 맞춤 · 손 분리
+├── MusicXMLWriter.swift     # MusicXML 내보내기
 │
 ├── StudioView.swift         # 메인 스튜디오 창
 ├── SettingsView.swift       # 설정 창 (NavigationSplitView)

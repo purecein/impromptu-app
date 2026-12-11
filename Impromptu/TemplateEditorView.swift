@@ -10,6 +10,7 @@ struct TemplateEditorView: View {
 
     private enum Prompt {
         case discard, delete, saveError, defaultError, deleteError
+        case editConflict(Template?)
 
         var title: LocalizedStringKey {
             switch self {
@@ -18,12 +19,13 @@ struct TemplateEditorView: View {
             case .saveError: "templates.save.error"
             case .defaultError: "templates.default.error"
             case .deleteError: "templates.delete.error"
+            case .editConflict: "templates.edit.conflict.title"
             }
         }
     }
 
-    init(template: Template) {
-        _state = State(initialValue: TemplateEditorState(template))
+    init(template: Template, isNew: Bool = false) {
+        _state = State(initialValue: TemplateEditorState(template, isNew: isNew))
     }
 
     private var storedTemplate: Template? {
@@ -156,6 +158,18 @@ struct TemplateEditorView: View {
             case .delete:
                 Button("templates.cancel", role: .cancel) {}
                 Button("templates.delete", role: .destructive, action: deleteTemplate)
+            case .editConflict(let current):
+                Button("templates.cancel", role: .cancel) {}
+                if current != nil {
+                    Button("templates.edit.conflict.reload") {
+                        guard let latest = storedTemplate else { return }
+                        preview?.close(editor: previewID)
+                        state.reload(latest)
+                    }
+                }
+                Button("templates.edit.conflict.overwrite", role: .destructive) {
+                    DispatchQueue.main.async { saveTemplate(replacing: current) }
+                }
             case .saveError, .defaultError, .deleteError:
                 Button("templates.ok", role: .cancel) {}
             }
@@ -165,6 +179,12 @@ struct TemplateEditorView: View {
             case .delete: Text("templates.delete.message \(state.original.template.name)")
             case .defaultError: Text("templates.default.error.message")
             case .saveError, .deleteError: Text("templates.storage.error.message")
+            case .editConflict(let current):
+                if current == nil {
+                    Text("templates.edit.conflict.deleted")
+                } else {
+                    Text("templates.edit.conflict.message")
+                }
             }
         }
     }
@@ -348,14 +368,21 @@ struct TemplateEditorView: View {
     }
 
     private func saveTemplate() {
+        saveTemplate(replacing: state.base)
+    }
+
+    private func saveTemplate(replacing expected: Template?) {
         guard let template = state.draft.validatedTemplate(in: manager.templates) else { return }
-        let shouldBecomeDefault = template.isDefault && !isDefault
+        let shouldBecomeDefault = template.isDefault && !state.original.template.isDefault && !isDefault
         do {
             if let preview {
-                try preview.save { try manager.save(template) }
+                try preview.save { try manager.save(template, replacing: expected) }
             } else {
-                try manager.save(template)
+                try manager.save(template, replacing: expected)
             }
+        } catch TemplateManager.StorageError.editConflict(let current) {
+            prompt = .editConflict(current)
+            return
         } catch {
             prompt = .saveError
             return

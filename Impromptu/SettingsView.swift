@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 
 // MARK: - Section enum
 
@@ -54,6 +55,10 @@ struct SettingsView: View {
     @Environment(SettingsNavigation.self) private var navigation
     @State private var portActivity = PortActivityMonitor()
 
+    static func isLearnDisabled(session: TemplatePresetPreview?) -> Bool {
+        session?.isSessionActive == true
+    }
+
     var body: some View {
         NavigationSplitView {
             sidebar
@@ -61,6 +66,7 @@ struct SettingsView: View {
             detailView
         }
         .frame(minWidth: 650, minHeight: 450)
+        .background(LearnWindowObserver(onClose: settings.cancelLearning))
     }
 
     // MARK: - Sidebar
@@ -94,7 +100,8 @@ struct SettingsView: View {
     // MARK: - MIDI 섹션
 
     private var midiSection: some View {
-        Form {
+        let learnDisabled = Self.isLearnDisabled(session: AppServices.editorPreview)
+        return Form {
             Section("settings.midi.section.devices") {
                 if portActivity.sources.isEmpty {
                     Text("settings.midi.no_device")
@@ -103,7 +110,8 @@ struct SettingsView: View {
                     ForEach(portActivity.sources) { source in
                         deviceRow(
                             for: source.displayName,
-                            isActive: portActivity.activeEndpoints.contains(source.id)
+                            isActive: portActivity.activeEndpoints.contains(source.id),
+                            learnDisabled: learnDisabled
                         )
                     }
                 }
@@ -122,7 +130,10 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .navigationTitle("settings.sidebar.midi")
         .onAppear { portActivity.start() }
-        .onDisappear { portActivity.stop() }
+        .onDisappear {
+            portActivity.stop()
+            settings.cancelLearning()
+        }
         .task {
             while !Task.isCancelled {
                 portActivity.sample()
@@ -132,7 +143,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
-    private func deviceRow(for displayName: String, isActive: Bool) -> some View {
+    private func deviceRow(for displayName: String, isActive: Bool, learnDisabled: Bool) -> some View {
         let key        = displayName
         let isEnabled  = settings.isSourceEnabled(key)
         let triggers   = settings.triggers(for: key)
@@ -156,6 +167,7 @@ struct SettingsView: View {
                     label:      String(localized: "settings.midi.trigger.start"),
                     trigger:    triggers?.start,
                     isLearning: settings.isLearning(source: key, role: .start),
+                    learnDisabled: learnDisabled,
                     onLearn:    { settings.startLearning(source: key, role: .start) },
                     onCancel:   { settings.cancelLearning() },
                     onClear:    { settings.clearTrigger(source: key, role: .start) }
@@ -166,6 +178,7 @@ struct SettingsView: View {
                     label:      String(localized: "settings.midi.trigger.stop"),
                     trigger:    triggers?.stop,
                     isLearning: settings.isLearning(source: key, role: .stop),
+                    learnDisabled: learnDisabled,
                     onLearn:    { settings.startLearning(source: key, role: .stop) },
                     onCancel:   { settings.cancelLearning() },
                     onClear:    { settings.clearTrigger(source: key, role: .stop) }
@@ -176,6 +189,7 @@ struct SettingsView: View {
                     label:      String(localized: "settings.midi.trigger.bpm_knob"),
                     trigger:    triggers?.bpmKnobCC.map { .init(kind: .cc, number: $0) },
                     isLearning: settings.isLearning(source: key, role: .bpmKnob),
+                    learnDisabled: learnDisabled,
                     onLearn:    { settings.startLearning(source: key, role: .bpmKnob) },
                     onCancel:   { settings.cancelLearning() },
                     onClear:    { settings.clearTrigger(source: key, role: .bpmKnob) },
@@ -313,7 +327,7 @@ struct SettingsView: View {
             }
             .frame(width: 80, height: 80)
 
-            Text("Impromptu")
+            Text("settings.about.app_name")
                 .font(.system(size: 22, weight: .semibold))
 
             Text(verbatim: String(format: String(localized: "settings.about.version"), appVersion))
@@ -326,17 +340,17 @@ struct SettingsView: View {
     private var infoTable: some View {
         VStack(spacing: 0) {
             infoRow(label: String(localized: "settings.about.developer")) {
-                Text("Hojun, Lee")
+                Text("settings.about.developer_name")
             }
             Divider()
             infoRow(label: String(localized: "settings.about.email")) {
-                Link("purecein@gmail.com",
+                Link("settings.about.email_address",
                      destination: URL(string: "mailto:purecein@gmail.com")!)
                     .foregroundStyle(Color.accentColor)
             }
             Divider()
             infoRow(label: String(localized: "settings.about.github")) {
-                Link("github.com/purecein/impromptu-app",
+                Link("settings.about.github_address",
                      destination: URL(string: "https://github.com/purecein/impromptu-app")!)
                     .foregroundStyle(Color.accentColor)
             }
@@ -398,12 +412,39 @@ struct SettingsView: View {
     }
 }
 
+private struct LearnWindowObserver: NSViewRepresentable {
+    let onClose: () -> Void
+
+    func makeNSView(context: Context) -> AttachmentView { AttachmentView() }
+
+    func updateNSView(_ view: AttachmentView, context: Context) {
+        view.onClose = onClose
+    }
+
+    final class AttachmentView: NSView {
+        var onClose: (() -> Void)?
+        private var closeSubscription: AnyCancellable?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            closeSubscription = nil
+            guard window != nil else { return }
+            closeSubscription = NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)
+                .sink { [weak self] notification in
+                    guard let self, let window = self.window, notification.object as? NSWindow === window else { return }
+                    self.onClose?()
+                }
+        }
+    }
+}
+
 // MARK: - TriggerRow
 
 private struct TriggerRow: View {
     let label:      String
     let trigger:    SettingsStore.TriggerEvent?
     let isLearning: Bool
+    let learnDisabled: Bool
     let onLearn:    () -> Void
     let onCancel:   () -> Void
     let onClear:    () -> Void
@@ -434,14 +475,18 @@ private struct TriggerRow: View {
 
             Spacer()
 
-            Button(isLearning ? "trigger.cancel" : "trigger.learn") {
-                isLearning ? onCancel() : onLearn()
+            HStack {
+                Button(isLearning ? "trigger.cancel" : "trigger.learn") {
+                    isLearning ? onCancel() : onLearn()
+                }
+                .disabled(learnDisabled)
+                .controlSize(.small)
+                .tint(isLearning ? .orange : .accentColor)
+                .accessibilityLabel(isLearning
+                    ? String(format: String(localized: "trigger.accessibility.learn_cancel"), label)
+                    : String(format: String(localized: "trigger.accessibility.learn_start"), label))
             }
-            .controlSize(.small)
-            .tint(isLearning ? .orange : .accentColor)
-            .accessibilityLabel(isLearning
-                ? String(format: String(localized: "trigger.accessibility.learn_cancel"), label)
-                : String(format: String(localized: "trigger.accessibility.learn_start"), label))
+            .help(Text(learnDisabled ? "settings.midi.learn.unavailable_during_recording" : ""))
         }
     }
 }

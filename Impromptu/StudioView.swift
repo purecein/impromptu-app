@@ -295,7 +295,7 @@ private struct RecordingRow: View {
             // 하단 행: BPM + 재생시간 + 버튼들
             HStack(spacing: 6) {
                 if let bpm = item.savedBPM {
-                    Text("\(bpm) BPM")
+                    Text("templates.list.bpm \(bpm)")
                         .foregroundStyle(.secondary)
                         .font(.caption)
                 }

@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import Testing
 @testable import Impromptu
 
@@ -134,6 +135,56 @@ struct ScoreCleanupTests {
         #expect(right.segments[1][1]?.first?.ticks == 480)
     }
 
+    @Test func repeatedNotesOnOneChannelPairInOnsetOrder() {
+        let events: [TickedMIDIEvent] = [
+            .init(event: .noteOn(channel: 4, note: 60, velocity: 90), absoluteTick: 0),
+            .init(event: .noteOn(channel: 4, note: 60, velocity: 90), absoluteTick: 120),
+            .init(event: .noteOn(channel: 4, note: 60, velocity: 0), absoluteTick: 360),
+            .init(event: .noteOff(channel: 4, note: 60), absoluteTick: 600)
+        ]
+        #expect(ScoreRenderer.extractNotes(from: events) == [note(60, 0, 360), note(60, 120, 480)])
+    }
+
+    @Test func ignoresUnmatchedOffsAndEndsEachPendingNoteAtLastEvent() {
+        let events: [TickedMIDIEvent] = [
+            .init(event: .noteOff(channel: 1, note: 60), absoluteTick: 0),
+            .init(event: .noteOn(channel: 1, note: 60, velocity: 90), absoluteTick: 240),
+            .init(event: .noteOff(channel: 2, note: 60), absoluteTick: 360),
+            .init(event: .noteOn(channel: 1, note: 60, velocity: 90), absoluteTick: 480),
+            .init(event: .controlChange(channel: 1, controller: 64, value: 0), absoluteTick: 540)
+        ]
+        #expect(ScoreRenderer.extractNotes(from: events) == [note(60, 240, 300), note(60, 480, 60)])
+    }
+
+    @Test func retainsBothOverlappingAttacksUnderAnotherSustainedPitch() throws {
+        let events: [TickedMIDIEvent] = [
+            .init(event: .noteOn(channel: 0, note: 64, velocity: 90), absoluteTick: 0),
+            .init(event: .noteOn(channel: 0, note: 60, velocity: 90), absoluteTick: 240),
+            .init(event: .noteOn(channel: 1, note: 60, velocity: 90), absoluteTick: 480),
+            .init(event: .noteOff(channel: 1, note: 60), absoluteTick: 720),
+            .init(event: .noteOff(channel: 0, note: 60), absoluteTick: 960),
+            .init(event: .noteOff(channel: 0, note: 64), absoluteTick: 1440)
+        ]
+        let score = ScoreRenderer.quantizedScore(events: events, bpm: 120, timeSignature: meter)
+        let measure = try #require(score.segments.first)
+        let middleCs = measure.values.flatMap { $0 }.filter { $0.pitches == [60] }
+        #expect(middleCs.map(\.offset).sorted() == [240, 480])
+    }
+
+    @Test func keepsOneGridCellForPairedNotesWithIdenticalStartAndEnd() throws {
+        let events: [TickedMIDIEvent] = [
+            .init(event: .noteOn(channel: 0, note: 67, velocity: 90), absoluteTick: 0),
+            .init(event: .noteOn(channel: 0, note: 60, velocity: 90), absoluteTick: 125),
+            .init(event: .noteOff(channel: 0, note: 60), absoluteTick: 125),
+            .init(event: .noteOff(channel: 0, note: 67), absoluteTick: 960)
+        ]
+        let score = ScoreRenderer.quantizedScore(events: events, bpm: 120, timeSignature: meter)
+        let measure = try #require(score.segments.first)
+        let middleC = try #require(measure.values.flatMap { $0 }.first { $0.pitches == [60] })
+        #expect(middleC.offset == 120)
+        #expect(middleC.ticks == 120)
+    }
+
     private func note(_ pitch: UInt8, _ start: UInt32 = 0, _ duration: UInt32 = 240) -> ScoreRenderer.RawNote {
         .init(startTick: start, duration: duration, midiNote: pitch)
     }
@@ -146,8 +197,106 @@ struct ScoreCleanupTests {
 
 @MainActor
 struct FileScoreStateTests {
+    @Test func samePitchAcrossChannelsSurvivesInBothPresentationsAndExports() async throws {
+        let events: [TickedMIDIEvent] = [
+            .init(event: .noteOn(channel: 0, note: 60, velocity: 90), absoluteTick: 0),
+            .init(event: .noteOn(channel: 1, note: 60, velocity: 90), absoluteTick: 240),
+            .init(event: .noteOff(channel: 1, note: 60), absoluteTick: 480),
+            .init(event: .noteOff(channel: 0, note: 60), absoluteTick: 720)
+        ]
+        let midi = MIDIFileWriter.buildSMFFromTicks(tickEvents: events, ppqn: 480, bpm: 120)
+        let file = try MIDIFileReader.parse(data: midi)
+        let notes = ScoreRenderer.extractNotes(from: file.tickEvents)
+        #expect(notes.map(\.startTick) == [0, 240])
+        #expect(notes.map(\.duration) == [720, 240])
+
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = FileScoreState(defaults: defaults)
+        state.load(file)
+        let original = try #require(state.presentation)
+        let measure = try #require(original.treble.segments.first)
+        #expect(measure[0]?.first?.offset == 0)
+        #expect(measure[0]?.dropFirst().first?.offset == 240)
+        #expect(try middleCDurations(in: original) == ["240", "240"])
+
+        state.select(.eighth)
+        let cleaned = try #require(state.presentation)
+        #expect(cleaned.treble.segments.first?[0]?.map(\.offset) == [0, 240])
+        #expect(try middleCDurations(in: cleaned) == ["240", "240"])
+        for presentation in [original, cleaned] {
+            let object = try #require(JSONSerialization.jsonObject(with: Data(presentation.json.utf8)) as? [String: Any])
+            let measures = try #require(object["measures"] as? [[String: Any]])
+            let measure = try #require(measures.first)
+            let primary = try #require(measure["notes"] as? [[String: Any]])
+            let additional = measure["additionalVoices"] as? [[[String: Any]]] ?? []
+            let attacks = (primary + additional.flatMap { $0 }).filter { $0["keys"] as? [String] == ["c/4"] }
+            #expect(attacks.count == 2)
+        }
+        let pdf = try await ScorePDFExporter.pdf(json: original.json, title: "Take")
+        let document = try #require(PDFDocument(data: pdf))
+        #expect(document.pageCount == 1)
+    }
+
+    @Test func shortRepeatedNotesUnderSustainSurviveQuantizationAndBothExports() async throws {
+        let events: [TickedMIDIEvent] = [
+            .init(event: .noteOn(channel: 0, note: 67, velocity: 90), absoluteTick: 0),
+            .init(event: .noteOn(channel: 0, note: 60, velocity: 90), absoluteTick: 120),
+            .init(event: .noteOn(channel: 1, note: 60, velocity: 90), absoluteTick: 240),
+            .init(event: .noteOff(channel: 0, note: 60), absoluteTick: 270),
+            .init(event: .noteOff(channel: 1, note: 60), absoluteTick: 480),
+            .init(event: .noteOff(channel: 0, note: 67), absoluteTick: 960)
+        ]
+        let file = try MIDIFileReader.parse(data: MIDIFileWriter.buildSMFFromTicks(
+            tickEvents: events, ppqn: 480, bpm: 120
+        ))
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = FileScoreState(defaults: defaults)
+        state.load(file)
+        let original = try #require(state.presentation)
+        let basicCs = try #require(original.treble.segments.first).values.flatMap { $0 }
+            .filter { $0.pitches == [60] }.sorted { $0.offset < $1.offset }
+        #expect(basicCs.map(\.offset) == [120, 240])
+        #expect(basicCs.map(\.ticks) == [120, 240])
+
+        state.select(.eighth)
+        let cleaned = try #require(state.presentation)
+        let bass = try #require(cleaned.bass)
+        let cleanedCs = [cleaned.treble, bass].flatMap { $0.segments }
+            .flatMap { $0.values.flatMap { $0 } }.filter { $0.pitches == [60] }
+        #expect(cleanedCs.map(\.offset) == [240, 240])
+        #expect(cleanedCs.map(\.ticks) == [240, 240])
+        #expect(try middleCDurations(in: original) == ["120", "240"])
+        #expect(try middleCDurations(in: cleaned) == ["240", "240"])
+
+        for presentation in [original, cleaned] {
+            let json = try #require(JSONSerialization.jsonObject(with: Data(presentation.json.utf8)) as? [String: Any])
+            let measures = (json["measures"] as? [[String: Any]] ?? [])
+                + (json["bassMeasures"] as? [[String: Any]] ?? [])
+            let attacks = measures.flatMap { measure -> [[String: Any]] in
+                let primary = measure["notes"] as? [[String: Any]] ?? []
+                let otherVoices = measure["additionalVoices"] as? [[[String: Any]]] ?? []
+                return primary + otherVoices.flatMap { $0 }
+            }.filter { $0["keys"] as? [String] == ["c/4"] }
+            #expect(attacks.count == 2)
+            let pdf = try await ScorePDFExporter.pdf(json: presentation.json, title: "Take")
+            #expect(PDFDocument(data: pdf)?.pageCount == 1)
+        }
+    }
+
+    private func middleCDurations(in presentation: FileScoreState.Presentation) throws -> [String] {
+        let xml = try XMLDocument(xmlString: presentation.musicXML(title: "Take"), options: [])
+        return try xml.nodes(forXPath: "//note[pitch/step='C' and pitch/octave='4']/duration")
+            .compactMap(\.stringValue)
+    }
+
     @Test func cleaningAndRestoringSwitchBothExportSourcesAndKeepMIDIIntact() throws {
-        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         let state = FileScoreState(defaults: defaults)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -200,7 +349,10 @@ struct FileScoreStateTests {
     }
 
     @Test func cleanupScalesImportedPPQNWithoutLengtheningShortNotes() throws {
-        let state = FileScoreState(defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = FileScoreState(defaults: defaults)
         state.load(try MIDIFileReader.parse(data: makeMIDI(ppqn: 120)))
         state.clean()
         let bass = try #require(state.presentation?.bass)

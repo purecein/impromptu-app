@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import Combine
 import CoreMIDI
+import Darwin
 
 /// 레코딩 상태 관리 + 저장된/미저장 항목 목록을 담당.
 /// MIDI 입력은 락으로 보호된 캡처에 기록하고, 완료된 전환을 메인 큐에서 반영한다.
@@ -372,31 +373,162 @@ final class RecordingStore: ObservableObject {
 
     // MARK: - BPM and time signature edit
 
-    func editBPM(itemID: UUID, newBPM: Int, timeSignature: TimeSignature? = nil) {
+    @discardableResult
+    func editBPM(
+        itemID: UUID, newBPM: Int, timeSignature: TimeSignature? = nil,
+        displayedBPM: Int? = nil, displayedTimeSignature: TimeSignature? = nil,
+        beforeReplacingEdit: (URL) throws -> Void = { _ in },
+        writeStagedEdit: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .withoutOverwriting) }
+    ) -> Result<RecordingItem, Error> {
         guard let idx = items.firstIndex(where: { $0.id == itemID }),
-              case .saved(let urls, _, let duration) = items[idx].state else { return }
+              case .saved(let urls, let savedBPM, let duration) = items[idx].state,
+              !urls.isEmpty else { return .failure(EditError.recordingUnavailable) }
 
-        for (index, url) in urls.enumerated() {
-            do {
-                let data = try Data(contentsOf: url)
-                let result = try MIDIFileReader.parse(data: data)
-                let signature = MIDIFileWriter.normalizedTimeSignature(timeSignature ?? result.timeSignature)
-                let edited: Data
-                if newBPM != result.bpm {
-                    edited = MIDIFileWriter.buildSMFFromTicks(
-                        tickEvents: result.tickEvents, ppqn: result.ppqn, bpm: newBPM,
-                        timeSignature: signature, trackName: result.trackName,
-                        instrumentName: result.instrumentName, soundFontTag: result.soundFontTag)
-                } else {
-                    edited = MIDIFileWriter.replacingTimeSignature(in: data, parsed: result, with: signature)
+        let bpm = newBPM == (displayedBPM ?? savedBPM) ? nil : newBPM
+        let signature = timeSignature == displayedTimeSignature ? nil : timeSignature
+        var staged: [StagedEdit] = []
+        var recoveryDirectories: [URL] = []
+        let fileManager = FileManager.default
+        defer {
+            for edit in staged where !recoveryDirectories.contains(edit.directory) {
+                try? fileManager.removeItem(at: edit.directory)
+            }
+        }
+
+        do {
+            var firstBPM = savedBPM
+            var firstSignature = items[idx].timeSignature
+            let originals = try urls.map { url in
+                let attributes = try fileManager.attributesOfItem(atPath: url.path)
+                guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                    throw EditError.unsupportedFile
                 }
-                if edited != data { try edited.write(to: url, options: .atomic) }
+                let data = try Data(contentsOf: url)
+                return (url: url, data: data, permissions: attributes[.posixPermissions])
+            }
+            for (index, original) in originals.enumerated() {
+                let (url, data, permissions) = original
+                let edited = try MIDIFileWriter.editingMetadata(
+                    in: data, bpm: bpm, timeSignature: signature)
                 if index == 0 {
-                    items[idx].timeSignature = signature
-                    items[idx].state = .saved(urls: urls, bpm: newBPM, duration: duration)
+                    firstBPM = edited.bpm
+                    firstSignature = edited.timeSignature
+                }
+                guard edited.data != data else { continue }
+
+                let directory = url.deletingLastPathComponent().appendingPathComponent(".impromptu-edit-\(UUID())")
+                try fileManager.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+                let edit = StagedEdit(destination: url, directory: directory, replacementData: edited.data)
+                staged.append(edit)
+                try fileManager.copyItem(at: url, to: edit.original)
+                guard try Data(contentsOf: edit.original) == data else { throw EditError.fileChanged }
+                try writeStagedEdit(edited.data, edit.replacement)
+                if let permissions {
+                    try fileManager.setAttributes([.posixPermissions: permissions], ofItemAtPath: edit.replacement.path)
+                }
+            }
+            var committed: [(edit: StagedEdit, identity: FileIdentity)] = []
+            do {
+                for edit in staged {
+                    let identity = try FileIdentity(url: edit.replacement)
+                    let originalData = try Data(contentsOf: edit.original)
+                    try beforeReplacingEdit(edit.destination)
+                    guard Self.matchesEditFile(edit.destination, data: originalData) else {
+                        throw EditError.fileChanged
+                    }
+                    try Self.renameEditFile(edit.replacement, to: edit.destination)
+                    committed.append((edit, identity))
                 }
             } catch {
-                print("[RecordingStore] MIDI 편집 실패: \(error)")
+                var externalChanges = false
+                for (edit, identity) in committed.reversed() {
+                    guard Self.matchesEditFile(edit.destination, data: edit.replacementData, identity: identity) else {
+                        externalChanges = true
+                        recoveryDirectories.append(edit.directory)
+                        continue
+                    }
+                    do {
+                        try Self.renameEditFile(edit.original, to: edit.destination)
+                    } catch {
+                        recoveryDirectories.append(edit.directory)
+                    }
+                }
+                if externalChanges { throw EditError.rollbackConflict(error, recoveryDirectories) }
+                if !recoveryDirectories.isEmpty { throw EditError.rollbackFailed(error, recoveryDirectories) }
+                throw error
+            }
+
+            items[idx].timeSignature = firstSignature
+            items[idx].state = .saved(urls: urls, bpm: firstBPM, duration: duration)
+            return .success(items[idx])
+        } catch {
+            print("[RecordingStore] MIDI 편집 실패: \(error.localizedDescription) [\(error)]")
+            return .failure(error)
+        }
+    }
+
+    enum EditError: LocalizedError {
+        case recordingUnavailable
+        case unsupportedFile
+        case fileChanged
+        case rollbackFailed(Error, [URL])
+        case rollbackConflict(Error, [URL])
+
+        var errorDescription: String? {
+            switch self {
+            case .fileChanged:
+                String(localized: "bpm.edit.error.file_changed")
+            case .rollbackConflict:
+                String(localized: "bpm.edit.error.rollback_conflict")
+            default:
+                String(localized: "bpm.edit.error")
+            }
+        }
+    }
+
+    private struct StagedEdit {
+        let destination: URL
+        let directory: URL
+        let replacementData: Data
+        var original: URL { directory.appendingPathComponent("original") }
+        var replacement: URL { directory.appendingPathComponent("replacement") }
+    }
+
+    private struct FileIdentity: Equatable {
+        let device: NSNumber
+        let inode: NSNumber
+        let type: FileAttributeType?
+        let modificationDate: Date?
+
+        init(url: URL) throws {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard let device = attributes[.systemNumber] as? NSNumber,
+                  let inode = attributes[.systemFileNumber] as? NSNumber else {
+                throw EditError.unsupportedFile
+            }
+            self.device = device
+            self.inode = inode
+            self.type = attributes[.type] as? FileAttributeType
+            self.modificationDate = attributes[.modificationDate] as? Date
+        }
+    }
+
+    private static func matchesEditFile(_ url: URL, data: Data, identity: FileIdentity? = nil) -> Bool {
+        guard let before = try? FileIdentity(url: url), before.type == .typeRegular,
+              identity == nil || before == identity,
+              let current = try? Data(contentsOf: url), current == data else { return false }
+        return (try? FileIdentity(url: url)) == before
+    }
+
+    private static func renameEditFile(_ source: URL, to destination: URL) throws {
+        // The staging directory is on the destination's volume, so rename replaces atomically.
+        try source.withUnsafeFileSystemRepresentation { sourcePath in
+            try destination.withUnsafeFileSystemRepresentation { destinationPath in
+                guard let sourcePath, let destinationPath else { throw EditError.unsupportedFile }
+                guard Darwin.rename(sourcePath, destinationPath) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
             }
         }
     }

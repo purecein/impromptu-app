@@ -157,10 +157,9 @@ struct MIDIFileWriter {
         return smf
     }
 
-    // MARK: - SMF Builder (tick 기반 — BPM 편집용)
+    // MARK: - SMF Builder (tick 기반)
 
-    /// 파싱된 TickedMIDIEvent 배열로 SMF를 재구성. BPM 교체 시 사용.
-    /// 원본의 트랙명, 악기명과 사운드폰트 태그를 그대로 보존한다.
+    /// Creates an SMF from tick-based events.
     static func buildSMFFromTicks(
         tickEvents: [TickedMIDIEvent],
         ppqn: UInt16,
@@ -209,12 +208,97 @@ struct MIDIFileWriter {
         return smf
     }
 
-    /// Edit the original track bytes so running status, note-off velocity and deltas survive.
+    /// A tempo edit applies one BPM to all tempo events, including the initial tempo.
+    static func editingMetadata(
+        in data: Data, bpm: Int?, timeSignature: TimeSignature?
+    ) throws -> (data: Data, bpm: Int, timeSignature: TimeSignature) {
+        let parsed = try MIDIFileReader.parse(data: data, forEditing: true)
+        var extraBytes = 0
+        let needsInitialTempo = bpm != nil && !hasInitialTempo(in: data, parsed: parsed)
+        if needsInitialTempo { extraBytes += 7 }
+        if timeSignature != nil, parsed.firstTimeSignatureRange == nil { extraBytes += 8 }
+        let trackLength = parsed.trackRange.count + extraBytes
+        guard let encodedLength = UInt32(exactly: trackLength) else { throw MetadataEditError.trackTooLarge }
+
+        var edited = data
+        var insertedTempo: [UInt8] = []
+        if let bpm {
+            guard (4...60_000_000).contains(bpm) else { throw MetadataEditError.invalidTempo }
+            let micros = UInt32(60_000_000 / bpm)
+            let payload = Array(bigEndian32(micros).dropFirst())
+            for range in parsed.tempoPayloads {
+                edited.replaceSubrange(range, with: payload)
+            }
+            if needsInitialTempo { insertedTempo = [0, 0xFF, 0x51, 3] + payload }
+        }
+        if let timeSignature {
+            edited = replacingTimeSignature(in: edited, parsed: parsed, with: timeSignature)
+        }
+        if !insertedTempo.isEmpty {
+            let start = parsed.trackRange.lowerBound
+            edited.replaceSubrange(start..<start, with: insertedTempo)
+            edited.replaceSubrange((start - 4)..<start, with: bigEndian32(encodedLength))
+        }
+        return (edited, bpm ?? parsed.bpm,
+                timeSignature.map(normalizedTimeSignature) ?? parsed.timeSignature)
+    }
+
+    private static func hasInitialTempo(in data: Data, parsed: MIDIParseResult) -> Bool {
+        guard let firstTempo = parsed.tempoPayloads.first else { return false }
+        var position = parsed.trackRange.lowerBound
+        var runningStatus: UInt8 = 0
+
+        // The strict reader already validated the event boundaries and all VLQs.
+        // Only scan the prefix through the first tempo or nonzero delta.
+        func readVLQ() -> Int {
+            var value = 0
+            while true {
+                let byte = data[position]
+                position += 1
+                value = (value << 7) | Int(byte & 0x7F)
+                if byte < 0x80 { return value }
+            }
+        }
+
+        while position < firstTempo.lowerBound {
+            guard readVLQ() == 0 else { return false }
+            let byte = data[position]
+            if byte >= 0x80 { position += 1 }
+            switch byte {
+            case 0xFF, 0xF0, 0xF7:
+                if byte == 0xFF { position += 1 } // Meta type
+                let length = readVLQ()
+                if position == firstTempo.lowerBound { return true }
+                position += length
+            default:
+                if byte >= 0x80 { runningStatus = byte }
+                let kind = runningStatus & 0xF0
+                position += kind == 0xC0 || kind == 0xD0 ? 1 : 2
+            }
+        }
+        return false
+    }
+
+    enum MetadataEditError: Error {
+        case invalidTempo
+        case trackTooLarge
+    }
+
     static func replacingTimeSignature(
         in data: Data, parsed: MIDIParseResult, with signature: TimeSignature
     ) -> Data {
         var edited = data
         let event = timeSignatureEvent(signature)
+        if let range = parsed.firstTimeSignaturePayload, range.count == 4 {
+            let start = range.lowerBound
+            edited[start] = event[3]
+            if data[start + 1] != event[4] {
+                edited[start + 1] = event[4]
+                edited[start + 2] = event[5]
+            }
+            return edited
+        }
+
         let trackStart = parsed.trackRange.lowerBound
         let range = parsed.firstTimeSignatureRange ?? trackStart..<trackStart
         // A new event gets a zero delta, leaving the original first event's delta in place.

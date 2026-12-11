@@ -73,8 +73,8 @@
 "templates.time_signature.numerator" = "Numerator";
 "templates.time_signature.denominator" = "Denominator";
 "templates.metronome" = "Metronome";
-"templates.on" = "on";
-"templates.off" = "off";
+"templates.on" = "On";
+"templates.off" = "Off";
 "templates.live_score" = "Live Score";
 "templates.live_score.mini" = "Mini";
 "templates.live_score.full" = "Full";
@@ -202,6 +202,9 @@
 "bpm.title.edit"                 = "Edit BPM and Time Signature";
 "bpm.hint"                       = "Enter BPM and time signature\nto open on a grid in your DAW";
 "bpm.hint.edit"                  = "Changes are saved to the MIDI file";
+"bpm.edit.error"                = "Couldn’t save changes to the MIDI files.";
+"bpm.edit.error.file_changed"   = "A MIDI file changed on disk during the edit. Saving was stopped.";
+"bpm.edit.error.rollback_conflict" = "A MIDI file changed on disk during the edit. The external changes were preserved.";
 "bpm.button.cancel"              = "Cancel";
 "bpm.button.save"                = "Save";
 
@@ -264,3 +267,27 @@
 
 "score.window.live_title" = "Live Score";
 "score.export.error.not_ready" = "The saved score is still being rendered.";
+
+// MARK: - Phase 16
+
+"settings.about.app_name" = "Impromptu";
+"settings.about.developer_name" = "Hojun, Lee";
+"settings.about.email_address" = "purecein@gmail.com";
+"settings.about.github_address" = "github.com/purecein/impromptu-app";
+"trigger.event.note %lld %@" = "Note %lld (%@)";
+"trigger.event.cc %lld" = "CC #%lld";
+"studio.debug.note_on" = "Note On  %@  vel %lld";
+"studio.debug.note_off" = "Note Off %@";
+"studio.debug.control_change" = "CC %lld = %lld";
+"studio.debug.pitch_bend" = "Pitch Bend %lld";
+"studio.debug.aftertouch" = "Aftertouch %lld";
+"studio.debug.program_change" = "Program Change %lld";
+"score.render.no_notes" = "No notes";
+"score.render.error" = "Couldn’t render the score:";
+"score.export.pdf.title %@ %lld" = "%@ · %lld BPM";
+"templates.edit.conflict.title" = "Template Changed Elsewhere";
+"templates.edit.conflict.message" = "Reload the saved template or overwrite it with your draft.";
+"templates.edit.conflict.deleted" = "This template was deleted elsewhere. Overwrite to recreate it from your draft.";
+"templates.edit.conflict.reload" = "Reload";
+"templates.edit.conflict.overwrite" = "Overwrite";
+"settings.midi.learn.unavailable_during_recording" = "MIDI Learn is unavailable during recording.";

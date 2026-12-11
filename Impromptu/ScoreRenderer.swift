@@ -20,11 +20,10 @@ extension TimeSignature {
 ///   1. noteOn/noteOff 쌍 → RawNote 추출
 ///   2. 원시 tick 공간에서 화음 묶기 (양자화 이전, ≤30 tick 임계값)
 ///   3. 화음 그룹 단위로 양자화 (onset → 16분음표 그리드, duration → 가장 가까운 표준 길이)
-///   4. 박자표에 따른 소절 단위 분할 + 쉼표 삽입 (겹치는 음표 건너뜀)
+///   4. 박자표에 따른 소절 단위 분할 + 쉼표 삽입
 ///   5. MIDI 번호 → VexFlow key ("c/4", "c#/4" …)
 ///   6. JSON 직렬화
 ///
-/// 파일 악보는 기존 양자화에서 선택한 시작 음표를 보존한다.
 /// 마디 경계의 지속음과 겹치는 음표는 별도 성부에서 렌더링한다.
 enum ScoreRenderer {
 
@@ -120,29 +119,19 @@ enum ScoreRenderer {
         let raw      = extractNotes(from: events)
         let chords   = groupChords(from: raw)       // 양자화 이전 화음 묶기
         let qChords  = quantizeGroups(chords)       // 그룹 단위 양자화
-        // Keep the file viewer's existing onset selection. Continuations are
-        // assigned voices separately, so they never suppress later attacks.
-        let bar = UInt64(ticksPerMeasure)
-        var cursor: UInt64 = 0
-        let spans = qChords.compactMap { group -> NoteSpan? in
+        let spans = clippingRepeatedPitches(qChords.map { group in
             let start = UInt64(group.start)
-            let remaining = bar - start % bar
-            guard start >= cursor else { return nil }
-            let proposed = nearestDur(UInt32(min(UInt64(group.dur), remaining)))
-            cursor = start + min(remaining, UInt64(proposed.ticks <= remaining
-                ? proposed.ticks : largestFitting(UInt32(remaining)).ticks))
             return NoteSpan(start: start, end: start + UInt64(group.dur),
                             pitches: group.notes.sorted(), pending: false)
-        }
-        let lastEnd = qChords.map { UInt64($0.start) + UInt64($0.dur) }.max()
-        let segments = splitAtBarlines(spans, barTicks: ticksPerMeasure, through: lastEnd)
+        }, step: UInt64(quantizeGridTicks))
+        let segments = splitAtBarlines(spans, barTicks: ticksPerMeasure)
         return QuantizedScore(bpm: bpm, timeSignature: timeSignature, segments: segments)
     }
 
     static func cleanedStaves(from file: MIDIParseResult, grid: ScoreCleanup.Grid) -> [ScoreCleanup.Hand: QuantizedScore]? {
         let sourcePPQN = UInt32(file.ppqn)
         guard supportsCleanup(ppqn: file.ppqn) else { return nil }
-        var notes = extractNotes(from: file.tickEvents, minimumDuration: 1, unclosedDuration: sourcePPQN)
+        var notes = extractNotes(from: file.tickEvents, minimumDuration: 1)
         if sourcePPQN != ppqn {
             let divisor = UInt64(sourcePPQN)
             func normalized(_ ticks: UInt32) -> UInt32 {
@@ -155,7 +144,36 @@ enum ScoreRenderer {
         }
         guard let cleaned = ScoreCleanup.clean(notes: notes, timeSignature: file.timeSignature,
                                                ppqn: ppqn, grid: grid) else { return nil }
-        return quantizedScore(cleaned: cleaned, bpm: file.bpm)
+        if cleaned.notes.count == notes.count {
+            return quantizedScore(cleaned: cleaned, bpm: file.bpm)
+        }
+        // Cleanup supplies the hand for each snapped onset and pitch. Keep each
+        // original attack when several attacks snap to that same onset and pitch.
+        let step: UInt64
+        switch grid {
+        case .quarter: step = UInt64(ppqn)
+        case .eighth: step = UInt64(ppqn) / 2
+        case .sixteenth: step = UInt64(ppqn) / 4
+        }
+        func snap(_ ticks: UInt32) -> UInt64 {
+            (UInt64(ticks) + step / 2) / step * step
+        }
+        let hands = Dictionary(grouping: cleaned.notes, by: \.startTick).mapValues {
+            Dictionary(uniqueKeysWithValues: $0.map { ($0.midiNote, $0.hand) })
+        }
+        let attacks = notes.sorted { $0.startTick < $1.startTick }.map { note in
+            let start = snap(note.startTick)
+            return NoteSpan(start: start, end: start + max(step, snap(note.duration)),
+                            pitches: [note.midiNote], pending: false)
+        }
+        let clipped = clippingRepeatedPitches(attacks, step: step)
+        let preserved = clipped.compactMap { span -> ScoreCleanup.Note? in
+            let pitch = span.pitches[0]
+            guard let hand = hands[span.start]?[pitch] else { return nil }
+            return .init(startTick: span.start, duration: span.end - span.start, midiNote: pitch, hand: hand)
+        }
+        return quantizedScore(cleaned: .init(notes: preserved, timeSignature: cleaned.timeSignature,
+                                             ppqn: cleaned.ppqn), bpm: file.bpm)
     }
 
     static func supportsCleanup(ppqn: UInt16) -> Bool {
@@ -176,9 +194,17 @@ enum ScoreRenderer {
             let chords = Dictionary(grouping: notesByHand[hand] ?? []) { note in
                 note.startTick..<(note.startTick + note.duration)
             }
-            let spans = chords.map { timing, notes in
-                NoteSpan(start: timing.lowerBound, end: timing.upperBound,
-                         pitches: notes.map(\.midiNote).sorted(), pending: false)
+            let spans = chords.flatMap { timing, notes -> [NoteSpan] in
+                // Put a second attack of the same pitch in another voice.
+                let byPitch = Dictionary(grouping: notes, by: \.midiNote)
+                let voiceCount = byPitch.values.map(\.count).max() ?? 0
+                return (0..<voiceCount).map { voice in
+                    let pitches = byPitch.compactMap { pitch, attacks in
+                        voice < attacks.count ? pitch : nil
+                    }.sorted()
+                    return NoteSpan(start: timing.lowerBound, end: timing.upperBound,
+                                    pitches: pitches, pending: false)
+                }
             }.sorted { ($0.start, $0.end) < ($1.start, $1.end) }
             let segments = splitAtBarlines(spans, barTicks: barTicks, through: lastEnd)
             return (hand, QuantizedScore(bpm: bpm, timeSignature: timeSignature, segments: segments))
@@ -202,19 +228,26 @@ enum ScoreRenderer {
         let midiNote:  UInt8
     }
 
-    static func extractNotes(
-        from events: [TickedMIDIEvent], minimumDuration: UInt32 = quantizeGridTicks, unclosedDuration: UInt32 = ppqn
-    ) -> [RawNote] {
-        var pending: [UInt8: UInt32] = [:]  // note → startTick
+    private struct NoteKey: Hashable {
+        let channel: UInt8
+        let pitch: UInt8
+    }
+
+    static func extractNotes(from events: [TickedMIDIEvent], minimumDuration: UInt32 = quantizeGridTicks) -> [RawNote] {
+        var pending: [NoteKey: ArraySlice<UInt32>] = [:]
         var result:  [RawNote]       = []
+        var lastTick: UInt32 = 0
 
         for e in events {
+            lastTick = max(lastTick, e.absoluteTick)
             switch e.event {
-            case .noteOn(_, let note, let vel) where vel > 0:
-                pending[note] = e.absoluteTick
+            case .noteOn(let channel, let note, let vel) where vel > 0:
+                pending[NoteKey(channel: channel, pitch: note), default: []].append(e.absoluteTick)
 
-            case .noteOn(_, let note, _), .noteOff(_, let note):
-                if let start = pending.removeValue(forKey: note) {
+            case .noteOn(let channel, let note, _), .noteOff(let channel, let note):
+                let key = NoteKey(channel: channel, pitch: note)
+                if let start = pending[key]?.popFirst() {
+                    if pending[key]?.isEmpty == true { pending.removeValue(forKey: key) }
                     let dur = e.absoluteTick > start
                         ? max(e.absoluteTick - start, minimumDuration)
                         : minimumDuration
@@ -226,9 +259,10 @@ enum ScoreRenderer {
             }
         }
 
-        // 닫히지 않은 noteOn → 4분음표 길이로 마감
-        for (note, start) in pending {
-            result.append(RawNote(startTick: start, duration: unclosedDuration, midiNote: note))
+        for (key, starts) in pending {
+            for start in starts {
+                result.append(RawNote(startTick: start, duration: lastTick - start, midiNote: key.pitch))
+            }
         }
 
         return result.sorted { $0.startTick < $1.startTick }
@@ -254,7 +288,8 @@ enum ScoreRenderer {
         var groups: [RawChordGroup] = []
         for raw in notes {   // notes는 startTick 오름차순 정렬
             if var last = groups.last,
-               raw.startTick - last.start <= chordThresholdTicks {
+               raw.startTick - last.start <= chordThresholdTicks,
+               !last.notes.contains(raw.midiNote) {
                 // 마지막 그룹과 합치기
                 last = RawChordGroup(
                     start:  last.start,
@@ -283,12 +318,6 @@ enum ScoreRenderer {
             ?? table.last!
     }
 
-    /// remaining 이하에서 가장 큰 Dur 반환 (greedy 쉼표 채우기용)
-    private static func largestFitting(_ remaining: UInt32) -> Dur {
-        // remaining이 최소 grid(120)보다 작으면 16분음표로 고정 후 호출측에서 guard 처리
-        duration(atMost: remaining) ?? table.last!
-    }
-
     static func duration(atMost ticks: UInt32) -> Dur? {
         table.first { $0.ticks <= ticks }
     }
@@ -311,6 +340,22 @@ enum ScoreRenderer {
                 )
             }
             .sorted { $0.start < $1.start }
+    }
+
+    private static func clippingRepeatedPitches(_ spans: [NoteSpan], step: UInt64) -> [NoteSpan] {
+        var nextStart: [UInt8: UInt64] = [:]
+        var clipped: [NoteSpan] = []
+        for span in spans.reversed() {
+            let byEnd = Dictionary(grouping: span.pitches) { pitch in
+                let end = min(span.end, nextStart[pitch] ?? span.end)
+                nextStart[pitch] = span.start
+                return max(span.start + step, end)
+            }
+            for (end, pitches) in byEnd.sorted(by: { $0.key > $1.key }) {
+                clipped.append(NoteSpan(start: span.start, end: end, pitches: pitches, pending: false))
+            }
+        }
+        return Array(clipped.reversed())
     }
 
     /// Live groups are already formed in elapsed time. Extra voices retain overlaps and

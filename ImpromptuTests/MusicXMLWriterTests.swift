@@ -1,6 +1,7 @@
 import Foundation
 import PDFKit
 import Testing
+import WebKit
 @testable import Impromptu
 
 struct MusicXMLWriterTests {
@@ -215,6 +216,113 @@ struct ScorePDFLayoutTests {
 }
 
 struct ScorePDFExportTests {
+    @MainActor
+    @Test func closingExportReleasesWebViewAndIgnoresLateSuccess() async throws {
+        let exporter = SuspendedExporter()
+        exporter.webView = WKWebView(frame: .zero)
+        let webView = { [weak view = exporter.webView] in view }
+        let controller = ScorePDFExportController(makeExporter: { exporter })
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathExtension("pdf")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        var completions = 0
+        controller.start(json: "score", title: "Take") { result in
+            completions += 1
+            if let data = try? result.get() { try? data.write(to: destination, options: .atomic) }
+        }
+        let task = try #require(controller.task)
+        await exporter.waitUntilStarted()
+
+        controller.close()
+        #expect(task.isCancelled)
+        #expect(!controller.isExporting)
+        #expect(exporter.cancelCount == 1)
+        #expect(webView() == nil)
+        exporter.finish()
+        await task.value
+        #expect(completions == 0)
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+    }
+
+    @MainActor
+    @Test func inProgressExportIgnoresSecondRequest() async throws {
+        let exporter = SuspendedExporter()
+        var requests = 0
+        let controller = ScorePDFExportController {
+            requests += 1
+            return exporter
+        }
+        var completions = 0
+        controller.start(json: "first", title: "Take") { _ in completions += 1 }
+        let task = try #require(controller.task)
+        await exporter.waitUntilStarted()
+        controller.start(json: "second", title: "Take") { _ in completions += 1 }
+        #expect(controller.isExporting)
+        #expect(requests == 1)
+        exporter.finish()
+        await task.value
+        #expect(completions == 1)
+        #expect(!controller.isExporting)
+    }
+
+    @MainActor
+    @Test func fileScoreRefreshDuringConversionDoesNotPresentSaveSheet() async throws {
+        let state = FileScoreState()
+        func file(meter: TimeSignature) throws -> MIDIParseResult {
+            try MIDIFileReader.parse(data: MIDIFileWriter.buildSMF(
+                events: [], startHostTime: 0, bpm: 120, timeSignature: meter
+            ))
+        }
+        state.load(try file(meter: .init(numerator: 4, denominator: 4)))
+        let json = try #require(state.presentation?.json)
+        let generation = state.generation
+        let exporter = SuspendedExporter()
+        let controller = ScorePDFExportController(makeExporter: { exporter })
+        var saveSheetPresentations = 0
+        controller.start(json: json, title: "Take", isCurrent: { state.generation == generation }) { result in
+            if case .success = result { saveSheetPresentations += 1 }
+        }
+        let task = try #require(controller.task)
+        await exporter.waitUntilStarted()
+        state.load(try file(meter: .init(numerator: 3, denominator: 4)))
+        #expect(state.generation > generation)
+        exporter.finish()
+        await task.value
+        #expect(!controller.isExporting)
+        #expect(saveSheetPresentations == 0)
+    }
+
+    @MainActor
+    private final class SuspendedExporter: ScorePDFExporting {
+        var webView: WKWebView?
+        private(set) var cancelCount = 0
+        private let started = AsyncStream<Void>.makeStream()
+        private var pending: CheckedContinuation<Data, Never>?
+
+        func pdf(json: String, title: String) async throws -> Data {
+            await withCheckedContinuation { continuation in
+                pending = continuation
+                started.continuation.yield(())
+            }
+        }
+
+        func waitUntilStarted() async {
+            var iterator = started.stream.makeAsyncIterator()
+            _ = await iterator.next()
+        }
+
+        func cancel() {
+            cancelCount += 1
+            webView = nil
+        }
+
+        func finish() {
+            pending?.resume(returning: Data("PDF".utf8))
+            pending = nil
+            started.continuation.finish()
+        }
+    }
+
     @MainActor
     @Test func exportedPagesKeepScoreInkInsideA4Margins() async throws {
         // 23 bars in 4/4 at 100 BPM, with chords spanning both sides of the staff.

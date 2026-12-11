@@ -7,6 +7,11 @@ struct BPMSaveSheet: View {
     let onSave: (Int, TimeSignature) -> Void
     let onCancel: () -> Void
 
+    @EnvironmentObject private var recordingStore: RecordingStore
+    @State private var displayedBPM: Int
+    @State private var displayedTimeSignature: TimeSignature
+    @State private var editingItemID: UUID?
+    @State private var showsEditError = false
     @State private var bpmText: String
     @State private var numeratorText: String
     @State private var denominatorText: String
@@ -23,6 +28,8 @@ struct BPMSaveSheet: View {
         self.filename = filename
         self.onSave = onSave
         self.onCancel = onCancel
+        self._displayedBPM = State(initialValue: initialBPM)
+        self._displayedTimeSignature = State(initialValue: initialTimeSignature)
         self._bpmText = State(initialValue: String(initialBPM))
         self._numeratorText = State(initialValue: String(initialTimeSignature.numerator))
         self._denominatorText = State(initialValue: String(initialTimeSignature.denominator))
@@ -38,7 +45,32 @@ struct BPMSaveSheet: View {
 
     private func submit() {
         guard let bpm = bpmValue, let numerator, let denominator else { return }
-        onSave(bpm, TimeSignature(numerator: numerator, denominator: denominator))
+        let signature = TimeSignature(numerator: numerator, denominator: denominator)
+        guard filename != nil else {
+            onSave(bpm, signature)
+            return
+        }
+        guard let editingItemID else {
+            showsEditError = true
+            return
+        }
+        switch recordingStore.editBPM(itemID: editingItemID, newBPM: bpm, timeSignature: signature,
+                                      displayedBPM: displayedBPM, displayedTimeSignature: displayedTimeSignature) {
+        case .success(let item):
+            ScoreWindowManager.shared.refresh(item: item)
+            onCancel()
+        case .failure:
+            showsEditError = true
+        }
+    }
+
+    private func identifyRecording() {
+        guard let filename else { return }
+        // Studio passes the stem of the recording's first saved file.
+        let matches = recordingStore.items.filter {
+            $0.savedURLs.first?.deletingPathExtension().lastPathComponent == filename
+        }
+        if matches.count == 1 { editingItemID = matches.first?.id }
     }
 
     var body: some View {
@@ -98,6 +130,13 @@ struct BPMSaveSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            if showsEditError {
+                Text("bpm.edit.error")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             HStack(spacing: 8) {
                 Button(role: .cancel, action: onCancel) {
                     Text("bpm.button.cancel").frame(maxWidth: .infinity)
@@ -114,6 +153,7 @@ struct BPMSaveSheet: View {
         }
         .padding(16)
         .frame(width: 300)
+        .onAppear(perform: identifyRecording)
         .onSubmit(submit)
     }
 }

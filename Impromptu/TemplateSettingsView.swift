@@ -6,6 +6,7 @@ struct TemplateSettingsView: View {
 
     private struct Editor: Identifiable {
         let template: Template
+        var isNew = false
         var id: UUID { template.id }
     }
 
@@ -37,7 +38,7 @@ struct TemplateSettingsView: View {
         }
         .navigationTitle("settings.sidebar.templates")
         .sheet(item: $editor) { item in
-            TemplateEditorView(template: item.template)
+            TemplateEditorView(template: item.template, isNew: item.isNew)
         }
     }
 
@@ -70,6 +71,6 @@ struct TemplateSettingsView: View {
 
     private func createTemplate() {
         let name = TemplateInputValidation.newName(base: String(localized: "templates.new"), in: manager.templates)
-        editor = Editor(template: TemplateDraft.newTemplate(from: manager.getDefault(), name: name))
+        editor = Editor(template: TemplateDraft.newTemplate(from: manager.getDefault(), name: name), isNew: true)
     }
 }
