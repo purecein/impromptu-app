@@ -170,7 +170,7 @@ struct ScoreView: NSViewRepresentable {
       <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         html, body { height: 100%; min-height: 140px; background: #ffffff; }
-        body { padding: 4px 8px; overflow-x: auto; overflow-y: hidden; }
+        body { padding: 4px 8px; overflow: auto; }
         html.live, html.live body { min-height: 0; overflow: hidden; }
         #score { display: inline-block; }
         #score svg { display: block; }
@@ -192,6 +192,117 @@ struct ScoreView: NSViewRepresentable {
     function showLatestScore() {
       document.body.scrollLeft = document.body.scrollWidth;
     }
+    function makeNote(VF, n, stem) {
+      const duration = n.dots
+        ? (n.isRest ? n.duration.slice(0, -1) + 'dr' : n.duration + 'd')
+        : n.duration;
+      if (n.ghost) {
+        const ghost = new VF.GhostNote({ duration: duration.replace('r', '') });
+        if (n.tickOverride) { ghost.getTicks().set(n.tickOverride * VF.RESOLUTION, 1920).simplify(); }
+        return ghost;
+      }
+      const note = new VF.StaveNote({
+        clef: 'treble', keys: n.keys, duration: duration,
+        stem_direction: stem
+      });
+      if (n.tickOverride) { note.getTicks().set(n.tickOverride * VF.RESOLUTION, 1920).simplify(); }
+      if (n.pending) {
+        const style = { fillStyle: '#777', strokeStyle: '#777' };
+        note.setStyle(style);
+        note.setStemStyle(style);
+        note.setLedgerLineStyle(style);
+      }
+      n.accidentals.forEach((acc, i) => {
+        if (acc) { note.addModifier(new VF.Accidental(acc), i); }
+      });
+      if (n.dots) { note.addDotToAll(); }
+      return note;
+    }
+
+    function prepareMeasure(VF, measure, meter, beamGroups) {
+      const voices = [], beams = [], endpoints = [];
+      const slots = [measure.notes, ...(measure.additionalVoices || [])];
+      slots.forEach((notes, index) => {
+        if (notes.length === 0) { return; }
+        const stem = index % 2 ? -1 : 1;
+        const objects = notes.map(n => makeNote(VF, n, stem));
+        const beamOptions = { groups: beamGroups };
+        if (slots.length > 1) { beamOptions.stem_direction = stem; }
+        beams.push(...VF.Beam.generateBeams(objects, beamOptions));
+        notes.forEach((n, i) => {
+          if (n.tieIn != null || n.tieOut != null) {
+            endpoints.push({ in: n.tieIn, out: n.tieOut, note: objects[i],
+                             indices: n.keys.map((_, j) => j) });
+          }
+        });
+        voices.push(new VF.Voice({ num_beats: meter.numerator, beat_value: meter.denominator })
+          .setStrict(false).addTickables(objects));
+      });
+      const formatter = voices.length ? new VF.Formatter().joinVoices(voices) : null;
+      return { voices, beams, endpoints, formatter };
+    }
+
+    function measureMusic(VF, prepared, forPDF = false) {
+      const minimum = forPDF ? 125 : 140;
+      if (!prepared.voices.length) { return { width: minimum, above: 0, below: 0 }; }
+      const suggestedWidth = prepared.formatter.preCalculateMinTotalWidth(prepared.voices);
+      // The suggested width adds spacing for rhythmic variation. Use the measured tick contexts
+      // for PDF packing so that a mixture of rests, durations and voices can share a line.
+      const width = forPDF ? prepared.formatter.getMinTotalWidth() : suggestedWidth;
+      let above = 0, below = 0;
+      prepared.voices.forEach(voice => voice.getTickables().forEach(note => {
+        if (!(note instanceof VF.StaveNote) || note.isRest()) { return; }
+        note.getKeyProps().forEach(({ line }) => {
+          above = Math.max(above, (line - 4) * 10);
+          below = Math.max(below, -line * 10);
+        });
+      }));
+      // PDF needs the stave's start inset, formatter padding and room for the closing barline.
+      const padding = forPDF ? 5 + VF.Stave.defaultPadding + 7 : 42;
+      return { width: Math.ceil(Math.max(minimum, width + padding)), above, below };
+    }
+
+    function drawSystem(VF, ctx, data, widths, x, y, drawClef, drawMeter, prepared, endBarType) {
+      const meter = data.timeSignature;
+      const signature = meter.numerator + '/' + meter.denominator;
+      const outstanding = new Map();
+      function drawTie(first, last) {
+        const tie = new VF.StaveTie({
+          first_note: first?.note, last_note: last?.note,
+          first_indices: (first || last).indices, last_indices: (last || first).indices
+        });
+        if (!first) { tie.render_options.first_x_shift = -8; }
+        tie.setContext(ctx).draw();
+      }
+
+      widths.forEach((width, index) => {
+        const closesSystem = endBarType !== undefined && index === widths.length - 1;
+        // VexFlow draws the barline through x + width + 1. Keep that last pixel in the SVG.
+        const stave = new VF.Stave(x, y, width - (closesSystem ? 1 : 0));
+        if (closesSystem) { stave.setEndBarType(endBarType); }
+        if (index === 0) {
+          if (drawClef) { stave.addClef('treble'); }
+          if (drawMeter) { stave.addTimeSignature(signature); }
+        }
+        stave.setContext(ctx).draw();
+        const { voices, beams, endpoints, formatter } = prepared[index];
+        if (voices.length) {
+          formatter.formatToStave(voices, stave);
+          voices.forEach(voice => voice.draw(ctx, stave));
+          beams.forEach(beam => beam.setContext(ctx).draw());
+          endpoints.forEach(endpoint => {
+            if (endpoint.in != null) {
+              drawTie(outstanding.get(endpoint.in), endpoint);
+              outstanding.delete(endpoint.in);
+            }
+            if (endpoint.out != null) { outstanding.set(endpoint.out, endpoint); }
+          });
+        }
+        x += width;
+      });
+      outstanding.forEach(endpoint => drawTie(endpoint, undefined));
+    }
+
     function renderScore(jsonStr, live) {
       if (live && !document.documentElement.classList.contains('live')) {
         document.documentElement.classList.add('live');
@@ -199,115 +310,289 @@ struct ScoreView: NSViewRepresentable {
       }
       errDiv.textContent = '';
       try {
-        var data     = JSON.parse(jsonStr);
-        var VF       = Vex.Flow;
-        var measures = data.measures || [];
-        if (measures.length === 0) {
+        const data = JSON.parse(jsonStr);
+        const VF = Vex.Flow;
+        if (!data.measures.length) {
           renderer = undefined;
           div.innerHTML = '<p style="color:#aaa;padding:12px;font:12px sans-serif">음표 없음</p>';
           return;
         }
-
-        var meter = data.timeSignature;
-        var signature = meter.numerator + '/' + meter.denominator;
-        var beamGroups = VF.Beam.getDefaultBeamGroups(signature);
-
-        // 레이아웃 계산 — 첫 소절은 클레프+박자표 포함으로 넓게
-        var FIRST_W = live && measures.length === 1 ? Math.max(290, window.innerWidth - 36) : 290;
-        var OTHER_W = 200;
-        var H       = 128;
-        var totalW  = FIRST_W + Math.max(0, measures.length - 1) * OTHER_W + 20;
+        const meter = data.timeSignature;
+        const groups = VF.Beam.getDefaultBeamGroups(meter.numerator + '/' + meter.denominator);
+        const prepared = data.measures.map(measure => prepareMeasure(VF, measure, meter, groups));
+        const metrics = prepared.map(measure => measureMusic(VF, measure));
+        const widths = metrics.map((measure, i) => {
+          const minimum = i === 0
+            ? (live && prepared.length === 1 ? Math.max(290, window.innerWidth - 36) : 290)
+            : 200;
+          return Math.max(minimum, measure.width + (i === 0 ? 80 : 0));
+        });
 
         if (!renderer) {
           div.replaceChildren();
           renderer = new VF.Renderer(div, VF.Renderer.Backends.SVG);
         }
-        renderer.resize(totalW, H);
-        var ctx = renderer.getContext();
+        const above = live ? 0 : metrics.reduce((height, measure) => Math.max(height, measure.above), 0);
+        const below = live ? 0 : metrics.reduce((height, measure) => Math.max(height, measure.below), 0);
+        renderer.resize(widths.reduce((sum, width) => sum + width, 0) + 20, 128 + above + below);
+        const ctx = renderer.getContext();
         ctx.clear();
-        ctx.save();
-
-        var x = 10;
-        measures.forEach(function(measure, mi) {
-          var isFirst = (mi === 0);
-          var w       = isFirst ? FIRST_W : OTHER_W;
-
-          var stave = new VF.Stave(x, 12, w - 10);
-          if (isFirst) {
-            if (!live || measure.notes.length > 0) { stave.addClef('treble'); }
-            stave.addTimeSignature(signature);
-          }
-          stave.setContext(ctx).draw();
-
-          function makeNote(n) {
-            // The duration suffix sets rhythmic ticks. Dot modifiers draw the glyphs.
-            var duration = n.duration;
-            if (n.dots) {
-              duration = n.isRest ? duration.slice(0, -1) + 'dr' : duration + 'd';
-            }
-            if (n.ghost) {
-              return new VF.GhostNote({ duration: duration.replace('r', '') });
-            }
-            var sn = new VF.StaveNote({
-              clef:     'treble',
-              keys:     n.keys,
-              duration: duration
-            });
-
-            if (n.pending) {
-              var style = { fillStyle: '#777', strokeStyle: '#777' };
-              sn.setStyle(style);
-              sn.setStemStyle(style);
-              sn.setLedgerLineStyle(style);
-            }
-            // 임시표
-            if (VF.Accidental && Array.isArray(n.accidentals)) {
-              n.accidentals.forEach(function(acc, i) {
-                if (acc) { sn.addModifier(new VF.Accidental(acc), i); }
-              });
-            }
-
-            // 점음표 — VexFlow 4 번들 API: StaveNote.addDotToAll()
-            // (VF.Dot.buildAndAttach 는 이 빌드에 존재하지 않음)
-            if (n.dots && n.dots > 0) {
-              sn.addDotToAll();
-            }
-
-            return sn;
-          }
-
-          var noteObjs = (measure.notes || []).map(makeNote);
-          if (noteObjs.length > 0) {
-            var beams = VF.Beam.generateBeams(noteObjs, { groups: beamGroups });
-            var voice = new VF.Voice({ num_beats: meter.numerator, beat_value: meter.denominator }).setStrict(false);
-            voice.addTickables(noteObjs);
-            var innerW = w - (isFirst ? 95 : 25);
-            var voices = [voice];
-            (measure.additionalVoices || []).forEach(function(notes) {
-              var extra = new VF.Voice({ num_beats: meter.numerator, beat_value: meter.denominator }).setStrict(false);
-              extra.addTickables(notes.map(makeNote));
-              voices.push(extra);
-            });
-            new VF.Formatter().joinVoices(voices).format(voices, innerW);
-            voices.forEach(function(v) { v.draw(ctx, stave); });
-            beams.forEach(function(beam) { beam.setContext(ctx).draw(); });
-          }
-
-          x += w;
-        });
-        ctx.restore();
+        drawSystem(VF, ctx, data, widths, 10, 12 + above, !live || data.measures[0].notes.length > 0,
+                   true, prepared);
         if (live) { showLatestScore(); }
-      } catch(e) {
+      } catch (e) {
         // An interrupted draw can leave the context's group or style stack unbalanced.
         renderer = undefined;
         errDiv.textContent = 'ScoreView error: ' + e.message;
         console.error(e);
       }
     }
+
+    // The export web view alone calls these functions. It holds one page of SVG at a time.
+    let pdfScore, pdfGroups;
+    window.prepareScorePDF = (json) => {
+      pdfScore = JSON.parse(json);
+      const VF = Vex.Flow;
+      const meter = pdfScore.timeSignature;
+      const signature = meter.numerator + '/' + meter.denominator;
+      pdfGroups = VF.Beam.getDefaultBeamGroups(signature);
+      if (!pdfScore.measures.length) { pdfScore.measures = [{ notes: [] }]; }
+      const clef = new VF.Stave(0, 0, 200).addClef('treble');
+      const clefWidth = clef.getNoteStartX() - 5;
+      const signatureWidth = clef.addTimeSignature(signature).getNoteStartX() - 5;
+      const measures = pdfScore.measures.map(measure =>
+        measureMusic(VF, prepareMeasure(VF, measure, meter, pdfGroups), true));
+      return JSON.stringify({ clefWidth: Math.ceil(clefWidth),
+                              firstHeaderWidth: Math.ceil(signatureWidth), measures });
+    };
+
+    window.renderScorePDFPage = (page, title, pageWidth, pageHeight, margin) => {
+      const VF = Vex.Flow;
+      document.body.style.cssText = 'padding:0;overflow:hidden';
+      div.style.cssText = 'display:block;position:relative;width:' + pageWidth + 'px;height:' + pageHeight + 'px';
+      div.replaceChildren();
+      if (title !== null) {
+        const heading = document.createElement('h1');
+        heading.textContent = title;
+        heading.style.cssText = 'position:absolute; top:' + margin + 'px; left:' + margin +
+          'px; right:' + margin + 'px; font:600 17px/24px system-ui; ' +
+          'white-space:nowrap; overflow:hidden; text-overflow:ellipsis';
+        div.appendChild(heading);
+      }
+      page.forEach(system => {
+        const host = document.createElement('div');
+        host.style.cssText = 'position:absolute; left:' + margin + 'px; top:' + system.y + 'px';
+        div.appendChild(host);
+        const nativeWidth = system.widths.reduce((sum, width) => sum + width, 0);
+        const { width, height, scale } = system;
+        const pageRenderer = new VF.Renderer(host, VF.Renderer.Backends.SVG);
+        // Size the SVG viewport in page coordinates. VexFlow geometry stays in viewBox units.
+        pageRenderer.resize(width, height);
+        const svg = host.firstElementChild;
+        host.style.width = svg.style.width = width + 'px';
+        host.style.height = svg.style.height = height + 'px';
+        svg.setAttribute('viewBox', '0 0 ' + nativeWidth + ' ' + height / scale);
+        const prepared = pdfScore.measures.slice(system.start, system.start + system.widths.length)
+          .map(measure => prepareMeasure(VF, measure, pdfScore.timeSignature, pdfGroups));
+        const endBarType = system.endBarline === 'end' ? VF.Barline.type.END : VF.Barline.type.SINGLE;
+        drawSystem(VF, pageRenderer.getContext(), pdfScore, system.widths,
+                   0, system.above, true, system.start === 0, prepared, endBarType);
+      });
+      return true;
+    };
     window.renderScore = renderScore;
     })();
       </script>
     </body>
     </html>
     """
+}
+
+/// Packs whole measures into systems, then whole systems into pages.
+enum ScorePDFLayout {
+    static let width = 595.28
+    static let height = 841.89
+    static let margin = 36.0
+    static let titleHeight = 34.0
+
+    // A 40-unit VexFlow staff prints 28pt tall with its notes and spacing scaled together.
+    private static let printScale = 0.7
+    private static let baseSystemHeight = 140.0
+
+    struct Metrics: Decodable {
+        let clefWidth: Double
+        let firstHeaderWidth: Double
+        let measures: [Measure]
+    }
+
+    struct Measure: Decodable {
+        let width: Double
+        let above: Double
+        let below: Double
+    }
+
+    struct System: Encodable {
+        enum EndBarline: String, Encodable {
+            case single, end
+        }
+
+        let start: Int
+        let widths: [Double]
+        let y: Double
+        let above: Double
+        let scale: Double
+        let width: Double
+        let height: Double
+        let endBarline: EndBarline
+    }
+
+    static func pages(
+        for metrics: Metrics, width: Double = width, height: Double = height
+    ) -> [[System]] {
+        let availableWidth = width - 2 * margin
+        let bottom = height - margin
+        let availableHeight = bottom - margin
+        guard availableWidth > 0, availableHeight > titleHeight, !metrics.measures.isEmpty else { return [] }
+        let lineWidth = availableWidth / printScale
+
+        var pages: [[System]] = [[]]
+        var y = margin + titleHeight
+        var start = 0
+        while start < metrics.measures.count {
+            let header = start == 0 ? metrics.firstHeaderWidth : metrics.clefWidth
+            var widths = [metrics.measures[start].width + header]
+            var usedWidth = widths[0]
+            var above = metrics.measures[start].above
+            var below = metrics.measures[start].below
+            for measure in metrics.measures.dropFirst(start + 1) {
+                guard usedWidth + measure.width <= lineWidth else { break }
+                widths.append(measure.width)
+                usedWidth += measure.width
+                above = max(above, measure.above)
+                below = max(below, measure.below)
+            }
+            let next = start + widths.count
+            let isLast = next == metrics.measures.count
+            // A single unusually dense measure or a tall system can shrink as a unit.
+            let nativeHeight = baseSystemHeight + above + below
+            let maxHeight = start == 0 ? availableHeight - titleHeight : availableHeight
+            let scale = min(printScale, availableWidth / usedWidth, maxHeight / nativeHeight)
+            if !isLast {
+                let expansion = max(1, availableWidth / (usedWidth * scale))
+                widths = widths.map { $0 * expansion }
+            }
+            let systemWidth = isLast ? min(availableWidth, usedWidth * scale) : availableWidth
+            let systemHeight = min(maxHeight, nativeHeight * scale)
+            if systemHeight > bottom - y && !pages[pages.count - 1].isEmpty {
+                pages.append([])
+                y = margin
+            }
+            pages[pages.count - 1].append(System(start: start, widths: widths, y: y, above: 12 + above,
+                                                 scale: scale, width: systemWidth, height: systemHeight,
+                                                 endBarline: isLast ? .end : .single))
+            start = next
+            y += systemHeight
+        }
+        return pages
+    }
+}
+
+@MainActor
+final class ScorePDFExporter: NSObject, WKNavigationDelegate {
+    private var loading: CheckedContinuation<Void, any Error>?
+
+    static func pdf(json: String, title: String) async throws -> Data {
+        let size = CGSize(width: ScorePDFLayout.width, height: ScorePDFLayout.height)
+        let rect = CGRect(origin: .zero, size: size)
+        let webConfiguration = WKWebViewConfiguration()
+        webConfiguration.websiteDataStore = .nonPersistent()
+        // WebKit can round its capture rectangle to whole pixels. Keep that rounding
+        // outside the A4 layout, then place the capture against the top-left of A4.
+        let captureRect = rect.integral
+        let webView = WKWebView(frame: captureRect, configuration: webConfiguration)
+        webView.pageZoom = 1
+        let exporter = ScorePDFExporter()
+        webView.appearance = NSAppearance(named: .aqua)
+        webView.navigationDelegate = exporter
+        defer {
+            webView.stopLoading()
+            webView.navigationDelegate = nil
+            withExtendedLifetime(exporter) {}
+        }
+
+        try await withCheckedThrowingContinuation { continuation in
+            exporter.loading = continuation
+            if webView.loadHTMLString(ScoreView.htmlTemplate, baseURL: Bundle.main.resourceURL) == nil {
+                exporter.finishLoading(.failure(CocoaError(.fileReadUnknown)))
+            }
+        }
+        let result = try await webView.callAsyncJavaScript(
+            "return window.prepareScorePDF(json);", arguments: ["json": json], in: nil, contentWorld: .page
+        )
+        guard let encoded = result as? String else { throw CocoaError(.fileReadCorruptFile) }
+        let metrics = try JSONDecoder().decode(ScorePDFLayout.Metrics.self, from: Data(encoded.utf8))
+        let pages = ScorePDFLayout.pages(for: metrics)
+        let output = NSMutableData()
+        var mediaBox = rect
+        guard !pages.isEmpty, let consumer = CGDataConsumer(data: output),
+              let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+
+        let config = WKPDFConfiguration()
+        config.rect = captureRect
+        for (index, page) in pages.enumerated() {
+            let layout = try JSONEncoder().encode(page)
+            _ = try await webView.callAsyncJavaScript(
+                "return window.renderScorePDFPage(JSON.parse(layout), title, width, height, margin);",
+                arguments: ["layout": String(decoding: layout, as: UTF8.self),
+                            "title": index == 0 ? title as Any : NSNull(),
+                            "width": rect.width, "height": rect.height, "margin": ScorePDFLayout.margin],
+                in: nil, contentWorld: .page
+            )
+            let data = try await webView.pdf(configuration: config)
+            guard let provider = CGDataProvider(data: data as CFData),
+                  let rendered = CGPDFDocument(provider), rendered.numberOfPages == 1,
+                  let renderedPage = rendered.page(at: 1) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let captureBox = renderedPage.getBoxRect(.mediaBox)
+            guard captureBox.width > 0, captureBox.height > 0 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            context.beginPDFPage(nil)
+            context.saveGState()
+            context.translateBy(x: 0, y: rect.height - captureRect.height)
+            context.scaleBy(x: captureRect.width / captureBox.width, y: captureRect.height / captureBox.height)
+            context.translateBy(x: -captureBox.minX, y: -captureBox.minY)
+            context.drawPDFPage(renderedPage)
+            context.restoreGState()
+            context.endPDFPage()
+        }
+        context.closePDF()
+        return output as Data
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        finishLoading(.success(()))
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        finishLoading(.failure(error))
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+                 withError error: any Error) {
+        finishLoading(.failure(error))
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        finishLoading(.failure(CocoaError(.fileReadUnknown)))
+    }
+
+    private func finishLoading(_ result: Result<Void, any Error>) {
+        let continuation = loading
+        loading = nil
+        continuation?.resume(with: result)
+    }
 }

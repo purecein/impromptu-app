@@ -141,7 +141,6 @@ final class LiveScoreWindowController {
 struct LiveScoreWindowWebView: NSViewRepresentable {
     let json: String
     let finalFrameID: UUID?
-    let onWebViewCreated: (WKWebView) -> Void
 
     func makeCoordinator() -> ScoreView.Coordinator { ScoreView.Coordinator(live: true) }
 
@@ -151,7 +150,6 @@ struct LiveScoreWindowWebView: NSViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.loadHTMLString(Self.html, baseURL: Bundle.main.resourceURL)
         context.coordinator.request(webJSON, in: webView)
-        onWebViewCreated(webView)
         return webView
     }
 

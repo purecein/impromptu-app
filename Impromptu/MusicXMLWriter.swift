@@ -2,14 +2,6 @@ import Foundation
 
 /// Serializes the file viewer's quantized score as an uncompressed MusicXML 3.1 piano part.
 enum MusicXMLWriter {
-    private struct Segment {
-        let offset: UInt32
-        let ticks: UInt32
-        let pitches: [UInt8]
-        let tieFromPrevious: Bool
-        let tieToNext: Bool
-    }
-
     private static let noteTypes = [
         "w": "whole", "h": "half", "q": "quarter", "8": "eighth", "16": "16th"
     ]
@@ -17,7 +9,7 @@ enum MusicXMLWriter {
     static func xml(for score: ScoreRenderer.QuantizedScore, title: String) -> String {
         let meter = score.timeSignature
         let barTicks = ScoreRenderer.measureTicks(meter)
-        let measures = splitAtBarlines(score.measures, barTicks: UInt64(barTicks))
+        let measures = score.segments.isEmpty ? [[:]] : score.segments
         var xml = """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
@@ -59,40 +51,8 @@ enum MusicXMLWriter {
         return xml
     }
 
-    private static func splitAtBarlines(
-        _ measures: [[ScoreRenderer.BeatSlot]], barTicks: UInt64
-    ) -> [[Int: [Segment]]] {
-        var result = Array(repeating: [Int: [Segment]](), count: max(1, measures.count))
-        var voiceEnds: [UInt64] = []
-        for measure in measures {
-            for slot in measure {
-                guard let span = slot.quantizedSpan else { continue }
-                let voice = voiceEnds.firstIndex { $0 <= span.lowerBound } ?? voiceEnds.count
-                if voice == voiceEnds.count {
-                    voiceEnds.append(span.upperBound)
-                } else {
-                    voiceEnds[voice] = span.upperBound
-                }
-
-                var start = span.lowerBound
-                while start < span.upperBound {
-                    let measureIndex = Int(start / barTicks)
-                    let offset = start % barTicks
-                    let ticks = min(barTicks - offset, span.upperBound - start)
-                    let end = start + ticks
-                    result[measureIndex][voice, default: []].append(Segment(
-                        offset: UInt32(offset), ticks: UInt32(ticks), pitches: slot.midiNotes,
-                        tieFromPrevious: start > span.lowerBound, tieToNext: end < span.upperBound
-                    ))
-                    start = end
-                }
-            }
-        }
-        return result
-    }
-
     private static func appendVoice(
-        _ segments: [Segment], voice: Int, barTicks: UInt32, to xml: inout String
+        _ segments: [ScoreRenderer.Segment], voice: Int, barTicks: UInt32, to xml: inout String
     ) {
         var cursor: UInt32 = 0
         for segment in segments {

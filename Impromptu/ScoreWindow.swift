@@ -1,15 +1,13 @@
 import SwiftUI
-import WebKit
 import AppKit
 import UniformTypeIdentifiers
 
 // MARK: - ScoreWebViewHolder
 
-/// The view uses the same WKWebView for the score and PDF export.
+/// Window reference and generation marker for the displayed final score.
 @MainActor
 @Observable
 final class ScoreWebViewHolder {
-    weak var webView: WKWebView?
     weak var window: NSWindow?
     var finalFrameID: UUID?
 }
@@ -209,12 +207,11 @@ struct ScoreWindowContent: View {
         Group {
             switch source {
             case .live(.playing(let json, _)), .live(.finished(let json, _, _)):
-                LiveScoreWindowWebView(json: json, finalFrameID: holder.finalFrameID, onWebViewCreated: webViewCreated)
+                LiveScoreWindowWebView(json: json, finalFrameID: holder.finalFrameID)
             case .file:
                 if hasFileURL {
                     ScoreView(events: file?.tickEvents ?? [], bpm: file?.bpm ?? 120,
-                              timeSignature: file?.timeSignature ?? MIDIFileWriter.commonTime,
-                              onWebViewCreated: webViewCreated)
+                              timeSignature: file?.timeSignature ?? MIDIFileWriter.commonTime)
                 } else {
                     Text("score.empty").foregroundStyle(.secondary)
                 }
@@ -223,13 +220,15 @@ struct ScoreWindowContent: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func webViewCreated(_ webView: WKWebView) {
-        DispatchQueue.main.async { [weak webView, weak holder] in holder?.webView = webView }
+    private var finishedScoreJSON: String? {
+        if case .live(.finished(let json, _, _)) = source { return json }
+        return nil
     }
 
     private func footerRow(file: MIDIParseResult?, fileURL: URL?) -> some View {
         HStack(spacing: 10) {
-            ScorePDFExportButton(item: item?.isSaved == true ? item : nil, holder: holder,
+            ScorePDFExportButton(item: item?.isSaved == true ? item : nil, file: file,
+                                 liveJSON: finishedScoreJSON, holder: holder,
                                  savedFrameID: holder.finalFrameID)
                 .id(holder.finalFrameID)
             if case .file = source {
@@ -297,6 +296,8 @@ private struct ScoreMusicXMLExportButton: View {
 
 private struct ScorePDFExportButton: View {
     let item: RecordingItem?
+    let file: MIDIParseResult?
+    let liveJSON: String?
     let holder: ScoreWebViewHolder
     let savedFrameID: UUID?
 
@@ -314,7 +315,7 @@ private struct ScorePDFExportButton: View {
             }
         }
         .buttonStyle(.bordered)
-        .disabled(isExporting || holder.webView == nil || item == nil)
+        .disabled(isExporting || item == nil || (file == nil && liveJSON == nil))
 
         if let err = exportError {
             Text(verbatim: err)
@@ -325,63 +326,27 @@ private struct ScorePDFExportButton: View {
     }
 
     private func exportPDF() {
-        guard let webView = holder.webView, let item else { return }
+        guard let item else { return }
+        let json: String
+        if let file {
+            json = ScoreRenderer.buildJSON(events: file.tickEvents, bpm: file.bpm, timeSignature: file.timeSignature)
+        } else if let liveJSON {
+            json = liveJSON
+        } else {
+            return
+        }
+        let stem = item.savedURLs.first?.deletingPathExtension().lastPathComponent ?? item.displayName
+        let title = "\(stem) · \(file?.bpm ?? item.savedBPM ?? 120) BPM"
         isExporting = true
         exportError = nil
-
-        // Live frames must match the saved take before using the SVG.
-        let requireSavedFrame = savedFrameID.map {
-            """
-            if (document.body.dataset.finalFrame !== '\($0.uuidString)' ||
-                document.querySelector('#err').textContent || !document.querySelector('#score svg')) {
-                return null;
-            }
-            """
-        } ?? ""
-
-        webView.evaluateJavaScript("""
-            (function(){
-                \(requireSavedFrame)
-                var svg = document.querySelector('#score svg');
-                if (svg) {
-                    var w = svg.width.baseVal.value;
-                    var h = svg.height.baseVal.value;
-                    return w + ',' + h;
-                }
-                return '800,140';
-            })()
-        """) { [self] result, _ in
-            if savedFrameID != nil, (holder.finalFrameID != savedFrameID || !(result is String)) {
-                isExporting = false
-                exportError = String(localized: "score.export.error.not_ready")
-                return
-            }
-            let size: CGSize
-            if let str = result as? String {
-                let parts = str.split(separator: ",").compactMap { Double($0) }
-                size = CGSize(
-                    width:  CGFloat(parts.first ?? 800) + 24,
-                    height: CGFloat(parts.dropFirst().first ?? 140) + 24
-                )
-            } else {
-                size = CGSize(width: 824, height: 164)
-            }
-
-            let config = WKPDFConfiguration()
-            config.rect = CGRect(origin: .zero, size: size)
-
-            webView.createPDF(configuration: config) { [self] pdfResult in
-                DispatchQueue.main.async {
-                    self.isExporting = false
-                    switch pdfResult {
-                    case .success(let data):
-                        guard self.holder.window?.isVisible == true,
-                              self.holder.finalFrameID == self.savedFrameID else { return }
-                        self.runSavePanel(data: data, item: item)
-                    case .failure(let err):
-                        self.exportError = String(format: String(localized: "score.export.error.convert"), err.localizedDescription)
-                    }
-                }
+        Task { @MainActor in
+            defer { isExporting = false }
+            do {
+                let data = try await ScorePDFExporter.pdf(json: json, title: title)
+                guard holder.window?.isVisible == true, holder.finalFrameID == savedFrameID else { return }
+                runSavePanel(data: data, item: item)
+            } catch {
+                exportError = String(format: String(localized: "score.export.error.convert"), error.localizedDescription)
             }
         }
     }
@@ -400,7 +365,7 @@ private struct ScorePDFExportButton: View {
         let doSave = { (response: NSApplication.ModalResponse) in
             guard response == .OK, let url = panel.url else { return }
             do {
-                try data.write(to: url)
+                try data.write(to: url, options: .atomic)
             } catch {
                 DispatchQueue.main.async {
                     self.exportError = String(format: String(localized: "score.export.error.save"), error.localizedDescription)

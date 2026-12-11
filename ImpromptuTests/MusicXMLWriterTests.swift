@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import Testing
 @testable import Impromptu
 
@@ -96,5 +97,221 @@ struct MusicXMLWriterTests {
             let backups = try values(measure, "./backup/duration")
             #expect(!backups.isEmpty && backups.allSatisfy { Int($0) == barTicks })
         }
+    }
+}
+
+struct ScorePDFLayoutTests {
+    private let standard = ScorePDFLayout.Measure(width: 160, above: 0, below: 0)
+
+    @Test func laysOutWholeMeasuresAndWholeSystemsAcrossPages() {
+        let bodyWidth = ScorePDFLayout.width - 2 * ScorePDFLayout.margin
+        let measures = (0..<25).map { index in
+            ScorePDFLayout.Measure(width: Double(120 + index % 5 * 20), above: 0,
+                                   below: index.isMultiple(of: 4) ? 20 : 0)
+        }
+        let metrics = ScorePDFLayout.Metrics(clefWidth: 25, firstHeaderWidth: 55,
+                                             measures: measures)
+        let pages = ScorePDFLayout.pages(for: metrics)
+        let systems = pages.flatMap { $0 }
+        #expect((1...2).contains(pages.count))
+        #expect(systems.flatMap { $0.start..<($0.start + $0.widths.count) } == Array(measures.indices))
+        #expect(pages.first?.first?.y == ScorePDFLayout.margin + ScorePDFLayout.titleHeight)
+        #expect(pages.dropFirst().allSatisfy { $0.first?.y == ScorePDFLayout.margin })
+        #expect(systems.last?.endBarline == .end)
+        #expect(systems.last.map { $0.widths.reduce(0, +) * $0.scale < bodyWidth } == true)
+        for system in systems.dropLast() {
+            #expect((3...5).contains(system.widths.count))
+            #expect(abs(system.widths.reduce(0, +) * system.scale - bodyWidth) < 0.0001)
+            #expect(system.endBarline == .single)
+        }
+        for system in systems {
+            #expect(abs(system.widths.reduce(0, +) * system.scale - system.width) < 0.0001)
+            #expect(ScorePDFLayout.margin + system.width <= ScorePDFLayout.width - ScorePDFLayout.margin)
+            #expect(system.y + system.height <= ScorePDFLayout.height - ScorePDFLayout.margin)
+            let firstHeader = system.start == 0 ? metrics.firstHeaderWidth : metrics.clefWidth
+            let expansion = system.widths[0] / (measures[system.start].width + firstHeader)
+            for (offset, width) in system.widths.enumerated() {
+                let minimum = measures[system.start + offset].width + (offset == 0 ? firstHeader : 0)
+                #expect(width >= minimum)
+                #expect(abs(width - minimum * expansion) < 0.0001)
+            }
+        }
+        for page in pages {
+            if let last = page.last {
+                #expect(last.y + last.height <= ScorePDFLayout.height - ScorePDFLayout.margin)
+            }
+            for (previous, next) in zip(page, page.dropFirst()) {
+                #expect(previous.y + previous.height <= next.y)
+            }
+        }
+        let plainPages = ScorePDFLayout.pages(for: .init(clefWidth: 25, firstHeaderWidth: 55,
+                                                         measures: Array(repeating: standard, count: 80)))
+        #expect(plainPages.count > 1)
+        #expect(plainPages.dropLast().allSatisfy { (7...9).contains($0.count) })
+    }
+
+    @Test func narrowPaperAndOversizeMeasureScaleWithoutSplitting() throws {
+        let oversize = ScorePDFLayout.Measure(width: 825, above: 40, below: 60)
+        let metrics = ScorePDFLayout.Metrics(clefWidth: 25, firstHeaderWidth: 55,
+                                             measures: [oversize, standard, standard])
+        let pages = ScorePDFLayout.pages(for: metrics, width: 260, height: 330)
+        let systems = pages.flatMap { $0 }
+        #expect(pages.count == 2)
+        #expect(systems.map(\.start) == [0, 1, 2])
+        #expect(systems.map { $0.widths.count } == [1, 1, 1])
+        let first = try #require(systems.first)
+        #expect(first.scale < 1)
+        #expect(first.widths == [880])
+        #expect(abs(first.widths[0] * first.scale - 188) < 0.0001)
+        #expect(first.above == 52)
+    }
+}
+
+struct ScorePDFExportTests {
+    @MainActor
+    @Test func exportedPagesKeepScoreInkInsideA4Margins() async throws {
+        // 23 bars in 4/4 at 100 BPM, with chords spanning both sides of the staff.
+        var events: [TickedMIDIEvent] = []
+        for eighth in 0..<(23 * 8) {
+            let tick = UInt32(eighth * 240)
+            let pitches: [UInt8] = [48, UInt8(60 + eighth % 4), 84]
+            for note in pitches {
+                events.append(.init(event: .noteOn(channel: 0, note: note, velocity: 90), absoluteTick: tick))
+            }
+            for note in pitches {
+                events.append(.init(event: .noteOff(channel: 0, note: note), absoluteTick: tick + 240))
+            }
+        }
+        let json = ScoreRenderer.buildJSON(events: events, bpm: 100)
+        let data = try await ScorePDFExporter.pdf(json: json, title: "Ledger chords · 100 BPM")
+        let document = try #require(PDFDocument(data: data))
+        try #require(document.pageCount > 1)
+
+        for index in 0..<document.pageCount {
+            let page = try #require(document.page(at: index))
+            let paper = page.bounds(for: .mediaBox)
+            #expect(abs(paper.width - 595.28) < 0.01)
+            #expect(abs(paper.height - 841.89) < 0.01)
+            let ink = try inkBounds(of: page, size: paper.size)
+            // Allow one raster point for antialiasing and rounding.
+            #expect(ink.minX >= 35)
+            #expect(ink.minY >= 35)
+            #expect(ink.maxX <= paper.width - 35)
+            #expect(ink.maxY <= paper.height - 35)
+            if index < document.pageCount - 1 {
+                #expect(abs(ink.minX - 36) <= 1)
+                #expect(abs(ink.maxX - (paper.width - 36)) <= 1)
+            }
+        }
+    }
+
+    private func inkBounds(of page: PDFPage, size: CGSize) throws -> CGRect {
+        let scale = 2.0
+        let width = Int(ceil(size.width * scale))
+        let height = Int(ceil(size.height * scale))
+        let bitmap = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                            bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                                            bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        bitmap.setFillColor(gray: 1, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        bitmap.scaleBy(x: scale, y: scale)
+        page.draw(with: .mediaBox, to: bitmap)
+        let pixels = try #require(bitmap.data).assumingMemoryBound(to: UInt8.self)
+        var left = width, right = -1, top = height, bottom = -1
+        for y in 0..<height {
+            let row = pixels + y * bitmap.bytesPerRow
+            for x in 0..<width where row[x] < 220 {
+                left = min(left, x)
+                right = max(right, x)
+                top = min(top, y)
+                bottom = max(bottom, y)
+            }
+        }
+        try #require(right >= left && bottom >= top)
+        return CGRect(x: Double(left) / scale, y: Double(top) / scale,
+                      width: Double(right - left + 1) / scale, height: Double(bottom - top + 1) / scale)
+    }
+}
+
+struct ScoreTieTests {
+    private struct Note: Decodable {
+        let keys: [String]
+        let duration: String
+        let tieIn: Int?
+        let tieOut: Int?
+    }
+
+    private struct JSONScore: Decodable {
+        struct Measure: Decodable {
+            let notes: [Note]
+            let additionalVoices: [[Note]]?
+        }
+        let measures: [Measure]
+    }
+
+    @Test func matchesSingleNotesAndChordPitchesAcrossBarlines() throws {
+        let json = ScoreRenderer.buildJSON(events: events([
+            (60, 1680, 2160), (64, 2160, 2280),
+            (67, 3600, 4080), (69, 3600, 4080),
+            (72, 3960, 4200)
+        ]), bpm: 120)
+        let score = try decode(json)
+        let measures = score.measures
+        #expect(measures.count == 3)
+        for (measure, pitches) in [(0, ["c/4"]), (1, ["g/4", "a/4"])] {
+            let outgoing = try #require(measures[measure].notes.last)
+            let incoming = try #require(measures[measure + 1].notes.first)
+            #expect(outgoing.duration == "8")
+            #expect(incoming.duration == "8")
+            #expect(outgoing.keys == pitches)
+            #expect(incoming.keys == pitches)
+            #expect(outgoing.tieOut != nil)
+            #expect(outgoing.tieOut == incoming.tieIn)
+            #expect(outgoing.tieIn == nil && incoming.tieOut == nil)
+        }
+        #expect(measures[2].additionalVoices?.first?.last?.keys == ["c/5"])
+        #expect(measures[2].additionalVoices?.first?.last?.tieIn == nil)
+    }
+
+    @Test func preservesMatchingTieEndpointsWhenSystemsBreakBetweenMeasures() throws {
+        let json = ScoreRenderer.buildJSON(events: events([(60, 1560, 2280), (64, 1560, 2280)]), bpm: 120)
+        let score = try decode(json)
+        let measure = ScorePDFLayout.Measure(width: 400, above: 0, below: 0)
+        let layout = ScorePDFLayout.pages(for: .init(clefWidth: 25, firstHeaderWidth: 55,
+                                                     measures: [measure, measure]), height: 250)
+        #expect(layout.count == 2)
+        let firstSystem = try #require(layout.first?.first)
+        let secondSystem = try #require(layout.last?.first)
+        #expect(firstSystem.widths.count == 1 && secondSystem.widths.count == 1)
+        let outgoing = try #require(score.measures[firstSystem.start].notes.last)
+        let incoming = try #require(score.measures[secondSystem.start].notes.first)
+        #expect(outgoing.keys == ["c/4", "e/4"])
+        #expect(outgoing.keys == incoming.keys)
+        #expect(outgoing.duration == "8" && incoming.duration == "8")
+        #expect(outgoing.tieOut != nil && outgoing.tieOut == incoming.tieIn)
+    }
+
+    @Test func liveContinuationSurvivesWhenItsStartingMeasureScrollsOut() throws {
+        let groups = [ScoreRenderer.RawChordGroup(start: 1680, maxDur: 480, notes: [60, 64])]
+        let json = ScoreRenderer.buildLiveJSON(groups: groups, bpm: 120, timeSignature: MIDIFileWriter.commonTime,
+                                               limit: 1)
+        let score = try decode(json)
+        #expect(score.measures.count == 1)
+        let first = try #require(score.measures.first?.notes.first)
+        #expect(first.keys == ["c/4", "e/4"])
+        #expect(first.tieIn != nil && first.tieOut == nil)
+    }
+
+    private func decode(_ json: String) throws -> JSONScore {
+        try JSONDecoder().decode(JSONScore.self, from: Data(json.utf8))
+    }
+
+    private func events(_ spans: [(UInt8, UInt32, UInt32)]) -> [TickedMIDIEvent] {
+        spans.flatMap { note, start, end in
+            [
+                TickedMIDIEvent(event: .noteOn(channel: 0, note: note, velocity: 90), absoluteTick: start),
+                TickedMIDIEvent(event: .noteOff(channel: 0, note: note), absoluteTick: end)
+            ]
+        }.sorted { $0.absoluteTick < $1.absoluteTick }
     }
 }
