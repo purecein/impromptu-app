@@ -62,6 +62,25 @@ struct MusicXMLWriterTests {
         #expect(try values(document, "//note/pitch/alter") == ["-12", "-11"])
     }
 
+    @Test func cleanedChordsAndTiesStayOnTheirAssignedStaves() throws {
+        let file = try MIDIFileReader.parse(data: MIDIFileWriter.buildSMFFromTicks(
+            tickEvents: notes([(43, 1680, 2160), (72, 1680, 2160), (76, 1680, 2160)]),
+            ppqn: 480, bpm: 120
+        ))
+        let staves = try #require(ScoreRenderer.cleanedStaves(from: file, grid: .eighth))
+        let treble = try #require(staves[.right])
+        let bass = try #require(staves[.left])
+        let xml = MusicXMLWriter.xml(for: treble, bass: bass, title: "Two hands")
+        let document = try XMLDocument(xmlString: xml, options: [.nodeLoadExternalEntitiesNever])
+
+        #expect(try values(document, "//note[pitch][staff='1']/pitch/step") == ["C", "E", "C", "E"])
+        #expect(try values(document, "//note[pitch][staff='2']/pitch/step") == ["G", "G"])
+        #expect(try values(document, "//note[pitch][staff='2']/voice") == ["2", "2"])
+        #expect(try values(document, "//note[staff='2']/tie/@type") == ["start", "stop"])
+        #expect(try values(document, "//note[staff='1']/tie/@type") == ["start", "start", "stop", "stop"])
+        try expectFullMeasures(document, beats: 4, primaryVoiceOnly: true)
+    }
+
     private func score(
         _ events: [TickedMIDIEvent], meter: TimeSignature, bpm: Int = 120, title: String = "Take"
     ) throws -> XMLDocument {
@@ -148,6 +167,34 @@ struct ScorePDFLayoutTests {
                                                          measures: Array(repeating: standard, count: 80)))
         #expect(plainPages.count > 1)
         #expect(plainPages.dropLast().allSatisfy { (7...9).contains($0.count) })
+    }
+
+    @Test func grandStaffHeightPacksWholeSystemsInsideBothMargins() {
+        let measures = (0..<24).map { index in
+            ScorePDFLayout.Measure(width: 210, above: 12, below: 16, inner: index == 0 ? 30 : 0)
+        }
+        let plain = ScorePDFLayout.pages(for: .init(clefWidth: 25, firstHeaderWidth: 55, measures: measures.map {
+            .init(width: $0.width, above: $0.above, below: $0.below)
+        }))
+        let grand = ScorePDFLayout.pages(for: .init(clefWidth: 49, firstHeaderWidth: 79,
+                                                    measures: measures, staffSpacing: 110))
+        #expect(grand.count > plain.count)
+        #expect(grand.first?.first?.staffSpacing == 140)
+        #expect(grand.last?.last?.staffSpacing == 110)
+        let systems = grand.flatMap { $0 }
+        #expect(systems.flatMap { $0.start..<($0.start + $0.widths.count) } == Array(measures.indices))
+        #expect(systems.dropLast().allSatisfy { $0.endBarline == .single && $0.widths.count > 1 })
+        #expect(systems.last?.endBarline == .end)
+        for page in grand {
+            for system in page {
+                #expect(system.y >= ScorePDFLayout.margin)
+                #expect(system.y + system.height <= ScorePDFLayout.height - ScorePDFLayout.margin)
+                #expect(system.width <= ScorePDFLayout.width - 2 * ScorePDFLayout.margin)
+            }
+            for (previous, next) in zip(page, page.dropFirst()) {
+                #expect(previous.y + previous.height <= next.y)
+            }
+        }
     }
 
     @Test func narrowPaperAndOversizeMeasureScaleWithoutSplitting() throws {

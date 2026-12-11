@@ -6,7 +6,7 @@ enum MusicXMLWriter {
         "w": "whole", "h": "half", "q": "quarter", "8": "eighth", "16": "16th"
     ]
 
-    static func xml(for score: ScoreRenderer.QuantizedScore, title: String) -> String {
+    static func xml(for score: ScoreRenderer.QuantizedScore, bass: ScoreRenderer.QuantizedScore? = nil, title: String) -> String {
         let meter = score.timeSignature
         let barTicks = ScoreRenderer.measureTicks(meter)
         let measures = score.segments.isEmpty ? [[:]] : score.segments
@@ -36,45 +36,56 @@ enum MusicXMLWriter {
                 """
             }
 
-            // The file viewer currently assigns all pitches to the treble staff.
-            appendVoice(voices[0] ?? [], voice: 1, barTicks: barTicks, to: &xml)
-            for voice in voices.keys.sorted() where voice > 0 {
-                xml += "<backup><duration>\(barTicks)</duration></backup>\n"
-                // Voice 2 belongs to the bass staff. Extra treble voices preserve overlapping ties.
-                appendVoice(voices[voice] ?? [], voice: voice + 2, barTicks: barTicks, to: &xml)
-            }
+            appendStaff(voices, staff: 1, grandStaff: bass != nil, barTicks: barTicks, to: &xml)
             xml += "<backup><duration>\(barTicks)</duration></backup>\n"
-            xml += "<note><rest measure=\"yes\"/><duration>\(barTicks)</duration><voice>2</voice><staff>2</staff></note>\n"
+            if let bass {
+                let bassVoices = bass.segments.indices.contains(index) ? bass.segments[index] : [:]
+                appendStaff(bassVoices, staff: 2, grandStaff: true, barTicks: barTicks, to: &xml)
+            } else {
+                xml += "<note><rest measure=\"yes\"/><duration>\(barTicks)</duration><voice>2</voice><staff>2</staff></note>\n"
+            }
             xml += "</measure>\n"
         }
         xml += "</part>\n</score-partwise>\n"
         return xml
     }
 
+    private static func appendStaff(
+        _ voices: [Int: [ScoreRenderer.Segment]], staff: Int, grandStaff: Bool, barTicks: UInt32, to xml: inout String
+    ) {
+        appendVoice(voices[0] ?? [], voice: staff, staff: staff, barTicks: barTicks, to: &xml)
+        for voice in voices.keys.sorted() where voice > 0 {
+            xml += "<backup><duration>\(barTicks)</duration></backup>\n"
+            // Preserve the existing treble voice numbers and give bass its own voices.
+            let number = grandStaff ? 2 * voice + staff : voice + 2
+            appendVoice(voices[voice] ?? [], voice: number, staff: staff, barTicks: barTicks, to: &xml)
+        }
+    }
+
     private static func appendVoice(
-        _ segments: [ScoreRenderer.Segment], voice: Int, barTicks: UInt32, to xml: inout String
+        _ segments: [ScoreRenderer.Segment], voice: Int, staff: Int, barTicks: UInt32, to xml: inout String
     ) {
         var cursor: UInt32 = 0
         for segment in segments {
-            appendGap(segment.offset - cursor, voice: voice, to: &xml)
-            appendRhythm(segment.ticks, pitches: segment.pitches, voice: voice,
+            appendGap(segment.offset - cursor, voice: voice, staff: staff, to: &xml)
+            appendRhythm(segment.ticks, pitches: segment.pitches, voice: voice, staff: staff,
                          tieFromPrevious: segment.tieFromPrevious, tieToNext: segment.tieToNext, to: &xml)
             cursor = segment.offset + segment.ticks
         }
-        appendGap(barTicks - cursor, voice: voice, to: &xml)
+        appendGap(barTicks - cursor, voice: voice, staff: staff, to: &xml)
     }
 
-    private static func appendGap(_ ticks: UInt32, voice: Int, to xml: inout String) {
+    private static func appendGap(_ ticks: UInt32, voice: Int, staff: Int, to xml: inout String) {
         guard ticks > 0 else { return }
-        if voice == 1 {
-            appendRhythm(ticks, pitches: [], voice: voice, tieFromPrevious: false, tieToNext: false, to: &xml)
+        if voice == staff {
+            appendRhythm(ticks, pitches: [], voice: voice, staff: staff, tieFromPrevious: false, tieToNext: false, to: &xml)
         } else {
-            xml += "<forward><duration>\(ticks)</duration><voice>\(voice)</voice><staff>1</staff></forward>\n"
+            xml += "<forward><duration>\(ticks)</duration><voice>\(voice)</voice><staff>\(staff)</staff></forward>\n"
         }
     }
 
     private static func appendRhythm(
-        _ ticks: UInt32, pitches: [UInt8], voice: Int,
+        _ ticks: UInt32, pitches: [UInt8], voice: Int, staff: Int,
         tieFromPrevious: Bool, tieToNext: Bool, to xml: inout String
     ) {
         var remaining = ticks
@@ -87,10 +98,10 @@ enum MusicXMLWriter {
             if duration?.dots == 1 { notation += "<dot/>" }
             let rhythm = "<duration>\(length)</duration>"
             let voiceElement = "<voice>\(voice)</voice>"
-            let staff = "<staff>1</staff>"
+            let staffElement = "<staff>\(staff)</staff>"
 
             if pitches.isEmpty {
-                xml += "<note><rest/>\(rhythm)\(voiceElement)\(notation)\(staff)</note>\n"
+                xml += "<note><rest/>\(rhythm)\(voiceElement)\(notation)\(staffElement)</note>\n"
             } else {
                 let stops = tieFromPrevious || remaining < ticks
                 let starts = tieToNext || length < remaining
@@ -107,7 +118,7 @@ enum MusicXMLWriter {
                     let alter = alteration == 0 ? "" : "<alter>\(alteration)</alter>"
                     let accidental = alteration == 1 && !stops ? "<accidental>sharp</accidental>" : ""
                     let pitched = "<pitch><step>\(pitch.step.uppercased())</step>\(alter)<octave>\(octave)</octave></pitch>"
-                    xml += "<note>\(chord)\(pitched)\(rhythm)\(ties)\(voiceElement)\(notation)\(accidental)\(staff)\(notations)</note>\n"
+                    xml += "<note>\(chord)\(pitched)\(rhythm)\(ties)\(voiceElement)\(notation)\(accidental)\(staffElement)\(notations)</note>\n"
                 }
             }
             remaining -= length

@@ -16,6 +16,7 @@ struct ScoreView: NSViewRepresentable {
     let events: [TickedMIDIEvent]
     let bpm:    Int
     let timeSignature: TimeSignature
+    private var fileJSON: String? = nil
     private var liveJSON: String? = nil
 
     /// 생성된 WKWebView 참조를 외부에 전달하는 콜백 (PDF 내보내기 등에 활용)
@@ -39,6 +40,11 @@ struct ScoreView: NSViewRepresentable {
         self.bpm    = bpm
         self.timeSignature = timeSignature
         self.onWebViewCreated = onWebViewCreated
+    }
+
+    init(fileJSON: String) {
+        self.init(events: [], bpm: 120)
+        self.fileJSON = fileJSON
     }
 
     init(liveJSON: String, onWebViewCreated: ((WKWebView) -> Void)? = nil) {
@@ -67,11 +73,17 @@ struct ScoreView: NSViewRepresentable {
     }
 
     private var json: String {
-        liveJSON ?? ScoreRenderer.buildJSON(events: events, bpm: bpm, timeSignature: timeSignature)
+        fileJSON ?? liveJSON ?? ScoreRenderer.buildJSON(events: events, bpm: bpm, timeSignature: timeSignature)
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.request(json, in: webView)
+    }
+
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.stop()
+        webView.navigationDelegate = nil
+        webView.stopLoading()
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(live: liveJSON != nil) }
@@ -124,6 +136,13 @@ struct ScoreView: NSViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isLoaded = true
             flush(in: webView)
+        }
+
+        func stop() {
+            isLoaded = false
+            scheduled?.cancel()
+            scheduled = nil
+            queue = RenderQueue()
         }
 
         func request(_ json: String, in webView: WKWebView) {
@@ -192,7 +211,10 @@ struct ScoreView: NSViewRepresentable {
     function showLatestScore() {
       document.body.scrollLeft = document.body.scrollWidth;
     }
-    function makeNote(VF, n, stem) {
+    const grandStaffInset = 24;
+    const grandStaffSpacing = 110;
+
+    function makeNote(VF, n, stem, clef) {
       const duration = n.dots
         ? (n.isRest ? n.duration.slice(0, -1) + 'dr' : n.duration + 'd')
         : n.duration;
@@ -202,7 +224,7 @@ struct ScoreView: NSViewRepresentable {
         return ghost;
       }
       const note = new VF.StaveNote({
-        clef: 'treble', keys: n.keys, duration: duration,
+        clef, keys: n.isRest && clef === 'bass' ? ['d/3'] : n.keys, duration: duration,
         stem_direction: stem
       });
       if (n.tickOverride) { note.getTicks().set(n.tickOverride * VF.RESOLUTION, 1920).simplify(); }
@@ -219,13 +241,13 @@ struct ScoreView: NSViewRepresentable {
       return note;
     }
 
-    function prepareMeasure(VF, measure, meter, beamGroups) {
+    function prepareStaff(VF, measure, meter, beamGroups, clef) {
       const voices = [], beams = [], endpoints = [];
       const slots = [measure.notes, ...(measure.additionalVoices || [])];
       slots.forEach((notes, index) => {
         if (notes.length === 0) { return; }
         const stem = index % 2 ? -1 : 1;
-        const objects = notes.map(n => makeNote(VF, n, stem));
+        const objects = notes.map(n => makeNote(VF, n, stem, clef));
         const beamOptions = { groups: beamGroups };
         if (slots.length > 1) { beamOptions.stem_direction = stem; }
         beams.push(...VF.Beam.generateBeams(objects, beamOptions));
@@ -238,34 +260,52 @@ struct ScoreView: NSViewRepresentable {
         voices.push(new VF.Voice({ num_beats: meter.numerator, beat_value: meter.denominator })
           .setStrict(false).addTickables(objects));
       });
-      const formatter = voices.length ? new VF.Formatter().joinVoices(voices) : null;
-      return { voices, beams, endpoints, formatter };
+      return { voices, beams, endpoints, clef };
     }
 
-    function measureMusic(VF, prepared, forPDF = false) {
-      const minimum = forPDF ? 125 : 140;
-      if (!prepared.voices.length) { return { width: minimum, above: 0, below: 0 }; }
-      const suggestedWidth = prepared.formatter.preCalculateMinTotalWidth(prepared.voices);
-      // The suggested width adds spacing for rhythmic variation. Use the measured tick contexts
-      // for PDF packing so that a mixture of rests, durations and voices can share a line.
-      const width = forPDF ? prepared.formatter.getMinTotalWidth() : suggestedWidth;
+    function prepareMeasure(VF, data, index, groups) {
+      const staves = [prepareStaff(VF, data.measures[index], data.timeSignature, groups, 'treble')];
+      if (data.bassMeasures) {
+        staves.push(prepareStaff(VF, data.bassMeasures[index], data.timeSignature, groups, 'bass'));
+      }
+      const voices = staves.flatMap(staff => staff.voices);
+      const formatter = new VF.Formatter();
+      staves.forEach(staff => {
+        if (staff.voices.length) { formatter.joinVoices(staff.voices); }
+      });
+      return { staves, voices, formatter };
+    }
+
+    function staffExtents(VF, staff) {
       let above = 0, below = 0;
-      prepared.voices.forEach(voice => voice.getTickables().forEach(note => {
+      staff.voices.forEach(voice => voice.getTickables().forEach(note => {
         if (!(note instanceof VF.StaveNote) || note.isRest()) { return; }
         note.getKeyProps().forEach(({ line }) => {
           above = Math.max(above, (line - 4) * 10);
           below = Math.max(below, -line * 10);
         });
       }));
-      // PDF needs the stave's start inset, formatter padding and room for the closing barline.
-      const padding = forPDF ? 5 + VF.Stave.defaultPadding + 7 : 42;
-      return { width: Math.ceil(Math.max(minimum, width + padding)), above, below };
+      return { above, below };
     }
 
-    function drawSystem(VF, ctx, data, widths, x, y, drawClef, drawMeter, prepared, endBarType) {
+    function measureMusic(VF, prepared, forPDF = false) {
+      const minimum = forPDF ? 125 : 140;
+      if (!prepared.voices.length) { return { width: minimum, above: 0, below: 0, inner: 0 }; }
+      const suggestedWidth = prepared.formatter.preCalculateMinTotalWidth(prepared.voices);
+      // PDF packing uses the measured tick contexts before the variation padding.
+      const width = forPDF ? prepared.formatter.getMinTotalWidth() : suggestedWidth;
+      const [treble, bass] = prepared.staves.map(staff => staffExtents(VF, staff));
+      const padding = forPDF ? 5 + VF.Stave.defaultPadding + 7 : 42;
+      return { width: Math.ceil(Math.max(minimum, width + padding)),
+               above: treble.above, below: bass ? bass.below : treble.below,
+               inner: bass ? treble.below + bass.above : 0 };
+    }
+
+    function drawSystem(VF, ctx, data, widths, x, y, drawClef, drawMeter, prepared, staffSpacing, endBarType) {
       const meter = data.timeSignature;
       const signature = meter.numerator + '/' + meter.denominator;
-      const outstanding = new Map();
+      const outstanding = prepared[0].staves.map(() => new Map());
+      if (staffSpacing) { x += grandStaffInset; }
       function drawTie(first, last) {
         const tie = new VF.StaveTie({
           first_note: first?.note, last_note: last?.note,
@@ -277,30 +317,49 @@ struct ScoreView: NSViewRepresentable {
 
       widths.forEach((width, index) => {
         const closesSystem = endBarType !== undefined && index === widths.length - 1;
-        // VexFlow draws the barline through x + width + 1. Keep that last pixel in the SVG.
-        const stave = new VF.Stave(x, y, width - (closesSystem ? 1 : 0));
-        if (closesSystem) { stave.setEndBarType(endBarType); }
-        if (index === 0) {
-          if (drawClef) { stave.addClef('treble'); }
-          if (drawMeter) { stave.addTimeSignature(signature); }
+        const { staves, voices, formatter } = prepared[index];
+        const geometryWidth = width - (closesSystem ? 1 : 0) - (index === 0 && staffSpacing ? grandStaffInset : 0);
+        const drawn = staves.map(({ clef }, staff) => {
+          const stave = new VF.Stave(x, y + staff * staffSpacing, geometryWidth);
+          if (closesSystem) { stave.setEndBarType(endBarType); }
+          if (index === 0) {
+            if (drawClef) { stave.addClef(clef); }
+            if (drawMeter) { stave.addTimeSignature(signature); }
+          }
+          stave.setContext(ctx).draw();
+          return stave;
+        });
+        if (staffSpacing) {
+          const [top, bottom] = drawn;
+          const connector = VF.StaveConnector.type;
+          const connect = type => new VF.StaveConnector(top, bottom).setType(type).setContext(ctx).draw();
+          if (index === 0) {
+            connect(connector.BRACE);
+            connect(connector.SINGLE_LEFT);
+          }
+          connect(closesSystem && endBarType === VF.Barline.type.END
+            ? connector.BOLD_DOUBLE_RIGHT : connector.SINGLE_RIGHT);
+          const start = Math.max(top.getNoteStartX(), bottom.getNoteStartX());
+          drawn.forEach(stave => stave.setNoteStartX(start));
         }
-        stave.setContext(ctx).draw();
-        const { voices, beams, endpoints, formatter } = prepared[index];
         if (voices.length) {
-          formatter.formatToStave(voices, stave);
-          voices.forEach(voice => voice.draw(ctx, stave));
-          beams.forEach(beam => beam.setContext(ctx).draw());
-          endpoints.forEach(endpoint => {
-            if (endpoint.in != null) {
-              drawTie(outstanding.get(endpoint.in), endpoint);
-              outstanding.delete(endpoint.in);
-            }
-            if (endpoint.out != null) { outstanding.set(endpoint.out, endpoint); }
+          formatter.formatToStave(voices, drawn[0]);
+          staves.forEach(({ voices, beams, endpoints }, staff) => {
+            const ties = outstanding[staff];
+            voices.forEach(voice => voice.draw(ctx, drawn[staff]));
+            beams.forEach(beam => beam.setContext(ctx).draw());
+            endpoints.forEach(endpoint => {
+              if (endpoint.in != null) {
+                drawTie(ties.get(endpoint.in), endpoint);
+                ties.delete(endpoint.in);
+              }
+              if (endpoint.out != null) { ties.set(endpoint.out, endpoint); }
+            });
           });
         }
-        x += width;
+        x += geometryWidth;
       });
-      outstanding.forEach(endpoint => drawTie(endpoint, undefined));
+      outstanding.forEach(ties => ties.forEach(endpoint => drawTie(endpoint, undefined)));
     }
 
     function renderScore(jsonStr, live) {
@@ -319,13 +378,14 @@ struct ScoreView: NSViewRepresentable {
         }
         const meter = data.timeSignature;
         const groups = VF.Beam.getDefaultBeamGroups(meter.numerator + '/' + meter.denominator);
-        const prepared = data.measures.map(measure => prepareMeasure(VF, measure, meter, groups));
+        const prepared = data.measures.map((_, index) => prepareMeasure(VF, data, index, groups));
         const metrics = prepared.map(measure => measureMusic(VF, measure));
         const widths = metrics.map((measure, i) => {
           const minimum = i === 0
             ? (live && prepared.length === 1 ? Math.max(290, window.innerWidth - 36) : 290)
             : 200;
-          return Math.max(minimum, measure.width + (i === 0 ? 80 : 0));
+          return Math.max(minimum, measure.width + (i === 0 ? 80 : 0))
+            + (i === 0 && data.bassMeasures ? grandStaffInset : 0);
         });
 
         if (!renderer) {
@@ -334,11 +394,14 @@ struct ScoreView: NSViewRepresentable {
         }
         const above = live ? 0 : metrics.reduce((height, measure) => Math.max(height, measure.above), 0);
         const below = live ? 0 : metrics.reduce((height, measure) => Math.max(height, measure.below), 0);
-        renderer.resize(widths.reduce((sum, width) => sum + width, 0) + 20, 128 + above + below);
+        const spacing = data.bassMeasures
+          ? grandStaffSpacing + metrics.reduce((height, measure) => Math.max(height, measure.inner), 0)
+          : 0;
+        renderer.resize(widths.reduce((sum, width) => sum + width, 0) + 20, 128 + above + below + spacing);
         const ctx = renderer.getContext();
         ctx.clear();
         drawSystem(VF, ctx, data, widths, 10, 12 + above, !live || data.measures[0].notes.length > 0,
-                   true, prepared);
+                   true, prepared, spacing);
         if (live) { showLatestScore(); }
       } catch (e) {
         // An interrupted draw can leave the context's group or style stack unbalanced.
@@ -357,13 +420,16 @@ struct ScoreView: NSViewRepresentable {
       const signature = meter.numerator + '/' + meter.denominator;
       pdfGroups = VF.Beam.getDefaultBeamGroups(signature);
       if (!pdfScore.measures.length) { pdfScore.measures = [{ notes: [] }]; }
-      const clef = new VF.Stave(0, 0, 200).addClef('treble');
-      const clefWidth = clef.getNoteStartX() - 5;
-      const signatureWidth = clef.addTimeSignature(signature).getNoteStartX() - 5;
-      const measures = pdfScore.measures.map(measure =>
-        measureMusic(VF, prepareMeasure(VF, measure, meter, pdfGroups), true));
+      const clefs = (pdfScore.bassMeasures ? ['treble', 'bass'] : ['treble'])
+        .map(clef => new VF.Stave(0, 0, 200).addClef(clef));
+      const inset = pdfScore.bassMeasures ? grandStaffInset : 0;
+      const clefWidth = Math.max(...clefs.map(stave => stave.getNoteStartX() - 5)) + inset;
+      const signatureWidth = Math.max(...clefs.map(stave => stave.addTimeSignature(signature).getNoteStartX() - 5)) + inset;
+      const measures = pdfScore.measures.map((_, index) =>
+        measureMusic(VF, prepareMeasure(VF, pdfScore, index, pdfGroups), true));
       return JSON.stringify({ clefWidth: Math.ceil(clefWidth),
-                              firstHeaderWidth: Math.ceil(signatureWidth), measures });
+                              firstHeaderWidth: Math.ceil(signatureWidth), measures,
+                              staffSpacing: pdfScore.bassMeasures ? grandStaffSpacing : 0 });
     };
 
     window.renderScorePDFPage = (page, title, pageWidth, pageHeight, margin) => {
@@ -392,11 +458,10 @@ struct ScoreView: NSViewRepresentable {
         host.style.width = svg.style.width = width + 'px';
         host.style.height = svg.style.height = height + 'px';
         svg.setAttribute('viewBox', '0 0 ' + nativeWidth + ' ' + height / scale);
-        const prepared = pdfScore.measures.slice(system.start, system.start + system.widths.length)
-          .map(measure => prepareMeasure(VF, measure, pdfScore.timeSignature, pdfGroups));
+        const prepared = system.widths.map((_, i) => prepareMeasure(VF, pdfScore, system.start + i, pdfGroups));
         const endBarType = system.endBarline === 'end' ? VF.Barline.type.END : VF.Barline.type.SINGLE;
         drawSystem(VF, pageRenderer.getContext(), pdfScore, system.widths,
-                   0, system.above, true, system.start === 0, prepared, endBarType);
+                   0, system.above, true, system.start === 0, prepared, system.staffSpacing, endBarType);
       });
       return true;
     };
@@ -423,12 +488,14 @@ enum ScorePDFLayout {
         let clefWidth: Double
         let firstHeaderWidth: Double
         let measures: [Measure]
+        var staffSpacing: Double? = nil
     }
 
     struct Measure: Decodable {
         let width: Double
         let above: Double
         let below: Double
+        var inner: Double? = nil
     }
 
     struct System: Encodable {
@@ -440,6 +507,7 @@ enum ScorePDFLayout {
         let widths: [Double]
         let y: Double
         let above: Double
+        let staffSpacing: Double
         let scale: Double
         let width: Double
         let height: Double
@@ -464,17 +532,20 @@ enum ScorePDFLayout {
             var usedWidth = widths[0]
             var above = metrics.measures[start].above
             var below = metrics.measures[start].below
+            var inner = metrics.measures[start].inner ?? 0
             for measure in metrics.measures.dropFirst(start + 1) {
                 guard usedWidth + measure.width <= lineWidth else { break }
                 widths.append(measure.width)
                 usedWidth += measure.width
                 above = max(above, measure.above)
                 below = max(below, measure.below)
+                inner = max(inner, measure.inner ?? 0)
             }
             let next = start + widths.count
             let isLast = next == metrics.measures.count
             // A single unusually dense measure or a tall system can shrink as a unit.
-            let nativeHeight = baseSystemHeight + above + below
+            let staffSpacing = (metrics.staffSpacing ?? 0) + inner
+            let nativeHeight = baseSystemHeight + above + below + staffSpacing
             let maxHeight = start == 0 ? availableHeight - titleHeight : availableHeight
             let scale = min(printScale, availableWidth / usedWidth, maxHeight / nativeHeight)
             if !isLast {
@@ -488,7 +559,8 @@ enum ScorePDFLayout {
                 y = margin
             }
             pages[pages.count - 1].append(System(start: start, widths: widths, y: y, above: 12 + above,
-                                                 scale: scale, width: systemWidth, height: systemHeight,
+                                                 staffSpacing: staffSpacing, scale: scale,
+                                                 width: systemWidth, height: systemHeight,
                                                  endBarline: isLast ? .end : .single))
             start = next
             y += systemHeight

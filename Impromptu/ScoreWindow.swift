@@ -13,6 +13,75 @@ final class ScoreWebViewHolder {
 }
 
 @MainActor
+@Observable
+final class FileScoreState {
+    struct Presentation {
+        let treble: ScoreRenderer.QuantizedScore
+        let bass: ScoreRenderer.QuantizedScore?
+        let json: String
+
+        init(treble: ScoreRenderer.QuantizedScore, bass: ScoreRenderer.QuantizedScore? = nil) {
+            self.treble = treble
+            self.bass = bass
+            json = ScoreRenderer.buildJSON(for: treble, bass: bass)
+        }
+
+        func musicXML(title: String) -> String {
+            MusicXMLWriter.xml(for: treble, bass: bass, title: title)
+        }
+    }
+
+    static let gridKey = "score.cleanup.grid"
+    private let defaults: UserDefaults
+    private var file: MIDIParseResult?
+    private var original: Presentation?
+    private(set) var presentation: Presentation?
+    private(set) var appliedGrid: ScoreCleanup.Grid?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    var preferredGrid: ScoreCleanup.Grid {
+        defaults.string(forKey: Self.gridKey).flatMap(ScoreCleanup.Grid.init(rawValue:)) ?? .eighth
+    }
+
+    var canClean: Bool { file.map { ScoreRenderer.supportsCleanup(ppqn: $0.ppqn) } ?? false }
+
+    func load(_ file: MIDIParseResult?) {
+        self.file = file
+        original = file.map {
+            Presentation(treble: ScoreRenderer.quantizedScore(
+                events: $0.tickEvents, bpm: $0.bpm, timeSignature: $0.timeSignature
+            ))
+        }
+        if let appliedGrid, apply(appliedGrid) { return }
+        restore()
+    }
+
+    func clean() {
+        _ = apply(preferredGrid)
+    }
+
+    func select(_ grid: ScoreCleanup.Grid) {
+        if apply(grid) { defaults.set(grid.rawValue, forKey: Self.gridKey) }
+    }
+
+    func restore() {
+        presentation = original
+        appliedGrid = nil
+    }
+
+    private func apply(_ grid: ScoreCleanup.Grid) -> Bool {
+        guard let file, let staves = ScoreRenderer.cleanedStaves(from: file, grid: grid),
+              let treble = staves[.right], let bass = staves[.left] else { return false }
+        presentation = Presentation(treble: treble, bass: bass)
+        appliedGrid = grid
+        return true
+    }
+}
+
+@MainActor
 protocol ScoreWindowControlling: AnyObject {
     func display(_ content: ScoreWindowContent.Source)
     func bringForward()
@@ -85,12 +154,14 @@ final class ScoreWindowManager: LiveScoreWindowPresenting {
 @MainActor
 private final class ScoreWindowController: NSWindowController, NSWindowDelegate, ScoreWindowControlling {
     private let holder = ScoreWebViewHolder()
+    private let fileScore = FileScoreState()
     private let hosting: NSHostingController<ScoreWindowContent>
     private let onClose: () -> Void
 
     init(content: ScoreWindowContent.Source, isLiveWindow: Bool, onClose: @escaping () -> Void) {
         self.onClose = onClose
-        hosting = NSHostingController(rootView: ScoreWindowContent(source: content, holder: holder))
+        fileScore.load(content.parsedFile)
+        hosting = NSHostingController(rootView: ScoreWindowContent(source: content, holder: holder, fileScore: fileScore))
         let title = isLiveWindow ? String(localized: "score.window.live_title") : String(localized: "score.window.title")
         let window = Self.makeWindow(content: hosting, title: title,
                                      frameName: isLiveWindow ? "LiveScoreWindow" : "ScoreWindow")
@@ -106,7 +177,8 @@ private final class ScoreWindowController: NSWindowController, NSWindowDelegate,
         let finalFrameID: UUID?
         if case .live(.finished) = content { finalFrameID = UUID() } else { finalFrameID = nil }
         holder.finalFrameID = finalFrameID
-        hosting.rootView = ScoreWindowContent(source: content, holder: holder)
+        fileScore.load(content.parsedFile)
+        hosting.rootView = ScoreWindowContent(source: content, holder: holder, fileScore: fileScore)
     }
 
     func bringForward() {
@@ -137,10 +209,21 @@ struct ScoreWindowContent: View {
     enum Source {
         case live(LiveScoreWindowFrame)
         case file(RecordingItem)
+
+        var fileURL: URL? {
+            guard case .file(let item) = self else { return nil }
+            return item.savedURLs.first
+        }
+
+        var parsedFile: MIDIParseResult? { fileURL.flatMap { try? MIDIFileReader.parse(url: $0) } }
     }
 
     var source: Source
     let holder: ScoreWebViewHolder
+    let fileScore: FileScoreState
+    @AppStorage(FileScoreState.gridKey) private var preferredGrid = ScoreCleanup.Grid.eighth
+
+    private let cleanedMinHeight: CGFloat = 350
 
     private var item: RecordingItem? {
         switch source {
@@ -157,18 +240,23 @@ struct ScoreWindowContent: View {
     }
 
     var body: some View {
-        let fileURL: URL?
-        if case .file(let item) = source { fileURL = item.savedURLs.first } else { fileURL = nil }
-        let file = fileURL.flatMap { try? MIDIFileReader.parse(url: $0) }
-        return VStack(spacing: 0) {
+        let presentation = fileScore.presentation
+        VStack(spacing: 0) {
             headerRow
             Divider()
-            scoreArea(file: file, hasFileURL: fileURL != nil)
+            scoreArea(presentation: presentation)
             Divider()
-            footerRow(file: file, fileURL: fileURL)
+            footerRow(presentation: presentation)
         }
-        .frame(minWidth: 600, minHeight: 262)
+        .frame(minWidth: 600, minHeight: fileScore.appliedGrid == nil ? 262 : cleanedMinHeight)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: fileScore.appliedGrid != nil) { _, isCleaned in
+            guard isCleaned, let window = holder.window else { return }
+            let size = window.contentRect(forFrameRect: window.frame).size
+            if size.height < cleanedMinHeight {
+                window.setContentSize(NSSize(width: size.width, height: cleanedMinHeight))
+            }
+        }
     }
 
     // MARK: - Sub-views
@@ -197,21 +285,51 @@ struct ScoreWindowContent: View {
                 }
             }
             Spacer()
+            if case .file = source { cleanupControls }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
-    private func scoreArea(file: MIDIParseResult?, hasFileURL: Bool) -> some View {
+    private var cleanupControls: some View {
+        HStack(spacing: 8) {
+            Menu {
+                ForEach(ScoreCleanup.Grid.allCases, id: \.self) { grid in
+                    Button {
+                        fileScore.select(grid)
+                    } label: {
+                        if grid == (fileScore.appliedGrid ?? preferredGrid) {
+                            Label(grid.title, systemImage: "checkmark")
+                        } else {
+                            Text(grid.title)
+                        }
+                    }
+                }
+            } label: {
+                Text("score.cleanup.button")
+            } primaryAction: {
+                fileScore.clean()
+            }
+            .disabled(!fileScore.canClean)
+
+            if fileScore.appliedGrid != nil {
+                Button("score.cleanup.restore") { fileScore.restore() }
+                    .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private func scoreArea(presentation: FileScoreState.Presentation?) -> some View {
         Group {
             switch source {
             case .live(.playing(let json, _)), .live(.finished(let json, _, _)):
                 LiveScoreWindowWebView(json: json, finalFrameID: holder.finalFrameID)
             case .file:
-                if hasFileURL {
-                    ScoreView(events: file?.tickEvents ?? [], bpm: file?.bpm ?? 120,
-                              timeSignature: file?.timeSignature ?? MIDIFileWriter.commonTime)
+                if let presentation {
+                    ScoreView(fileJSON: presentation.json)
+                } else if source.fileURL != nil {
+                    ScoreView(events: [], bpm: 120)
                 } else {
                     Text("score.empty").foregroundStyle(.secondary)
                 }
@@ -225,14 +343,15 @@ struct ScoreWindowContent: View {
         return nil
     }
 
-    private func footerRow(file: MIDIParseResult?, fileURL: URL?) -> some View {
+    private func footerRow(presentation: FileScoreState.Presentation?) -> some View {
         HStack(spacing: 10) {
-            ScorePDFExportButton(item: item?.isSaved == true ? item : nil, file: file,
-                                 liveJSON: finishedScoreJSON, holder: holder,
+            ScorePDFExportButton(item: item?.isSaved == true ? item : nil,
+                                 json: presentation?.json ?? finishedScoreJSON,
+                                 bpm: presentation?.treble.bpm ?? item?.savedBPM ?? 120, holder: holder,
                                  savedFrameID: holder.finalFrameID)
                 .id(holder.finalFrameID)
             if case .file = source {
-                ScoreMusicXMLExportButton(file: file, fileURL: fileURL, holder: holder)
+                ScoreMusicXMLExportButton(presentation: presentation, fileURL: source.fileURL, holder: holder)
             }
 
             Spacer()
@@ -246,8 +365,18 @@ struct ScoreWindowContent: View {
     }
 }
 
+private extension ScoreCleanup.Grid {
+    var title: LocalizedStringKey {
+        switch self {
+        case .quarter: "score.cleanup.grid.quarter"
+        case .eighth: "score.cleanup.grid.eighth"
+        case .sixteenth: "score.cleanup.grid.sixteenth"
+        }
+    }
+}
+
 private struct ScoreMusicXMLExportButton: View {
-    let file: MIDIParseResult?
+    let presentation: FileScoreState.Presentation?
     let fileURL: URL?
     let holder: ScoreWebViewHolder
 
@@ -260,7 +389,7 @@ private struct ScoreMusicXMLExportButton: View {
             Label("score.export.musicxml", systemImage: "arrow.down.document")
         }
         .buttonStyle(.bordered)
-        .disabled(file == nil || fileURL == nil)
+        .disabled(presentation == nil || fileURL == nil)
         .alert(Text("score.export.musicxml"), isPresented: Binding(
             get: { exportError != nil },
             set: { if !$0 { exportError = nil } }
@@ -272,7 +401,7 @@ private struct ScoreMusicXMLExportButton: View {
     }
 
     private func exportMusicXML() {
-        guard let file, let fileURL, let window = holder.window,
+        guard let presentation, let fileURL, let window = holder.window,
               let type = UTType(filenameExtension: "musicxml") else { return }
         let stem = fileURL.deletingPathExtension().lastPathComponent
         let panel = NSSavePanel()
@@ -282,9 +411,7 @@ private struct ScoreMusicXMLExportButton: View {
         panel.nameFieldStringValue = "\(stem).musicxml"
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let url = panel.url else { return }
-            let score = ScoreRenderer.quantizedScore(events: file.tickEvents, bpm: file.bpm,
-                                                     timeSignature: file.timeSignature)
-            let xml = MusicXMLWriter.xml(for: score, title: stem)
+            let xml = presentation.musicXML(title: stem)
             do {
                 try Data(xml.utf8).write(to: url, options: .atomic)
             } catch {
@@ -296,8 +423,8 @@ private struct ScoreMusicXMLExportButton: View {
 
 private struct ScorePDFExportButton: View {
     let item: RecordingItem?
-    let file: MIDIParseResult?
-    let liveJSON: String?
+    let json: String?
+    let bpm: Int
     let holder: ScoreWebViewHolder
     let savedFrameID: UUID?
 
@@ -315,7 +442,7 @@ private struct ScorePDFExportButton: View {
             }
         }
         .buttonStyle(.bordered)
-        .disabled(isExporting || item == nil || (file == nil && liveJSON == nil))
+        .disabled(isExporting || item == nil || json == nil)
 
         if let err = exportError {
             Text(verbatim: err)
@@ -326,17 +453,9 @@ private struct ScorePDFExportButton: View {
     }
 
     private func exportPDF() {
-        guard let item else { return }
-        let json: String
-        if let file {
-            json = ScoreRenderer.buildJSON(events: file.tickEvents, bpm: file.bpm, timeSignature: file.timeSignature)
-        } else if let liveJSON {
-            json = liveJSON
-        } else {
-            return
-        }
+        guard let item, let json else { return }
         let stem = item.savedURLs.first?.deletingPathExtension().lastPathComponent ?? item.displayName
-        let title = "\(stem) · \(file?.bpm ?? item.savedBPM ?? 120) BPM"
+        let title = "\(stem) · \(bpm) BPM"
         isExporting = true
         exportError = nil
         Task { @MainActor in
@@ -354,6 +473,7 @@ private struct ScorePDFExportButton: View {
     private func runSavePanel(data: Data, item: RecordingItem) {
         let panel            = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
+        panel.allowsOtherFileTypes = false
         panel.canCreateDirectories = true
 
         // 기본 파일명: 원본 .mid 파일명 → .pdf 확장자 변경

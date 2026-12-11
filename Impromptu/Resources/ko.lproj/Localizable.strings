@@ -209,6 +209,11 @@
 
 "score.window.title"             = "Impromptu — 악보";
 "score.empty"                    = "저장된 파일 없음";
+"score.cleanup.button" = "정리";
+"score.cleanup.restore" = "원래대로";
+"score.cleanup.grid.quarter" = "4분";
+"score.cleanup.grid.eighth" = "8분";
+"score.cleanup.grid.sixteenth" = "16분";
 "score.export.converting"        = "변환 중…";
 "score.export.button"            = "PDF 내보내기";
 "score.export.musicxml"          = "MusicXML 내보내기";

@@ -209,6 +209,11 @@
 
 "score.window.title"             = "Impromptu — Score";
 "score.empty"                    = "No saved file";
+"score.cleanup.button" = "Clean Up";
+"score.cleanup.restore" = "Restore Original";
+"score.cleanup.grid.quarter" = "Quarter Note";
+"score.cleanup.grid.eighth" = "Eighth Note";
+"score.cleanup.grid.sixteenth" = "Sixteenth Note";
 "score.export.converting"        = "Converting…";
 "score.export.button"            = "Export PDF";
 "score.export.musicxml"          = "Export MusicXML";

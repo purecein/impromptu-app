@@ -14,7 +14,7 @@ extension TimeSignature {
 ///
 /// 가정:
 ///   - PPQN = 480 (MIDIFileWriter 고정값과 일치)
-///   - 클레프: 트레블 고정
+///   - 클레프: 기본 표시는 높은음자리표, 정리 표시는 높은음자리표와 낮은음자리표
 ///
 /// 처리 순서:
 ///   1. noteOn/noteOff 쌍 → RawNote 추출
@@ -63,6 +63,7 @@ enum ScoreRenderer {
         let bpm:      Int
         let timeSignature: TimeSignature
         let measures: [Measure]
+        var bassMeasures: [Measure]? = nil
 
         struct Measure: Encodable {
             let notes: [NoteSlot]
@@ -97,9 +98,18 @@ enum ScoreRenderer {
         events: [TickedMIDIEvent], bpm: Int, timeSignature input: TimeSignature = MIDIFileWriter.commonTime
     ) -> String {
         let score = quantizedScore(events: events, bpm: bpm, timeSignature: input)
+        return buildJSON(for: score)
+    }
+
+    static func buildJSON(for score: QuantizedScore, bass: QuantizedScore? = nil) -> String {
         let barTicks = measureTicks(score.timeSignature)
-        let measures = score.segments.map { encodeMeasure($0, barTicks: barTicks) }
-        return encode(ScoreJSON(bpm: score.bpm, timeSignature: score.timeSignature, measures: measures))
+        let measures = (bass != nil && score.segments.isEmpty ? [[:]] : score.segments)
+            .map { encodeMeasure($0, barTicks: barTicks) }
+        let bassMeasures = bass.map { score in
+            (score.segments.isEmpty ? [[:]] : score.segments).map { encodeMeasure($0, barTicks: barTicks) }
+        }
+        return encode(ScoreJSON(bpm: score.bpm, timeSignature: score.timeSignature,
+                                measures: measures, bassMeasures: bassMeasures))
     }
 
     static func quantizedScore(
@@ -129,6 +139,52 @@ enum ScoreRenderer {
         return QuantizedScore(bpm: bpm, timeSignature: timeSignature, segments: segments)
     }
 
+    static func cleanedStaves(from file: MIDIParseResult, grid: ScoreCleanup.Grid) -> [ScoreCleanup.Hand: QuantizedScore]? {
+        let sourcePPQN = UInt32(file.ppqn)
+        guard supportsCleanup(ppqn: file.ppqn) else { return nil }
+        var notes = extractNotes(from: file.tickEvents, minimumDuration: 1, unclosedDuration: sourcePPQN)
+        if sourcePPQN != ppqn {
+            let divisor = UInt64(sourcePPQN)
+            func normalized(_ ticks: UInt32) -> UInt32 {
+                UInt32(clamping: (UInt64(ticks) * UInt64(ppqn) + divisor / 2) / divisor)
+            }
+            notes = notes.map {
+                .init(startTick: normalized($0.startTick), duration: max(1, normalized($0.duration)),
+                      midiNote: $0.midiNote)
+            }
+        }
+        guard let cleaned = ScoreCleanup.clean(notes: notes, timeSignature: file.timeSignature,
+                                               ppqn: ppqn, grid: grid) else { return nil }
+        return quantizedScore(cleaned: cleaned, bpm: file.bpm)
+    }
+
+    static func supportsCleanup(ppqn: UInt16) -> Bool {
+        // A high bit in the SMF division field denotes timecode instead of PPQN.
+        ppqn > 0 && ppqn < 0x8000
+    }
+
+    /// Prepares each staff for the existing duration and tie encoding path. The
+    /// cleaned timing is already on its selected grid and is retained in the spans.
+    static func quantizedScore(cleaned: ScoreCleanup.Result, bpm: Int) -> [ScoreCleanup.Hand: QuantizedScore]? {
+        guard cleaned.ppqn == ppqn else { return nil }
+        let timeSignature = cleaned.timeSignature.normalizedForScore
+        let barTicks = measureTicks(timeSignature)
+        let notesByHand = Dictionary(grouping: cleaned.notes, by: \.hand)
+        let lastEnd = cleaned.notes.lazy.map { $0.startTick + $0.duration }.max()
+
+        return Dictionary(uniqueKeysWithValues: ScoreCleanup.Hand.allCases.map { hand in
+            let chords = Dictionary(grouping: notesByHand[hand] ?? []) { note in
+                note.startTick..<(note.startTick + note.duration)
+            }
+            let spans = chords.map { timing, notes in
+                NoteSpan(start: timing.lowerBound, end: timing.upperBound,
+                         pitches: notes.map(\.midiNote).sorted(), pending: false)
+            }.sorted { ($0.start, $0.end) < ($1.start, $1.end) }
+            let segments = splitAtBarlines(spans, barTicks: barTicks, through: lastEnd)
+            return (hand, QuantizedScore(bpm: bpm, timeSignature: timeSignature, segments: segments))
+        })
+    }
+
     private static func encode(_ scoreObj: ScoreJSON) -> String {
         let encoder  = JSONEncoder()
         guard let data = try? encoder.encode(scoreObj),
@@ -140,13 +196,15 @@ enum ScoreRenderer {
 
     // MARK: - Step 1: Note pair extraction
 
-    private struct RawNote {
+    struct RawNote: Equatable {
         let startTick: UInt32
         let duration:  UInt32
         let midiNote:  UInt8
     }
 
-    private static func extractNotes(from events: [TickedMIDIEvent]) -> [RawNote] {
+    static func extractNotes(
+        from events: [TickedMIDIEvent], minimumDuration: UInt32 = quantizeGridTicks, unclosedDuration: UInt32 = ppqn
+    ) -> [RawNote] {
         var pending: [UInt8: UInt32] = [:]  // note → startTick
         var result:  [RawNote]       = []
 
@@ -157,10 +215,9 @@ enum ScoreRenderer {
 
             case .noteOn(_, let note, _), .noteOff(_, let note):
                 if let start = pending.removeValue(forKey: note) {
-                    // 최소 16분음표(120 ticks)를 보장해 너무 짧은 음표를 안정적으로 스냅
                     let dur = e.absoluteTick > start
-                        ? max(e.absoluteTick - start, quantizeGridTicks)
-                        : quantizeGridTicks
+                        ? max(e.absoluteTick - start, minimumDuration)
+                        : minimumDuration
                     result.append(RawNote(startTick: start, duration: dur, midiNote: note))
                 }
 
@@ -171,7 +228,7 @@ enum ScoreRenderer {
 
         // 닫히지 않은 noteOn → 4분음표 길이로 마감
         for (note, start) in pending {
-            result.append(RawNote(startTick: start, duration: ppqn, midiNote: note))
+            result.append(RawNote(startTick: start, duration: unclosedDuration, midiNote: note))
         }
 
         return result.sorted { $0.startTick < $1.startTick }

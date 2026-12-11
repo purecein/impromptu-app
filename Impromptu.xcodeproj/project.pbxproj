@@ -27,7 +27,7 @@
 		A1000001000000000000E703 /* SettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E604 /* SettingsStore.swift */; };
 		A1000001000000000000E704 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E605 /* SettingsView.swift */; };
 		A1000001000000000000E706 /* ScoreRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E607 /* ScoreRenderer.swift */; };
-		A1000001000000000000FE20 /* MusicXMLWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FE21 /* MusicXMLWriter.swift */; };
+		A1000001000000000000FE30 /* ScoreCleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FE31 /* ScoreCleanup.swift */; };
 		A1000001000000000000E707 /* ScoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E608 /* ScoreView.swift */; };
 		A1000001000000000000E708 /* ScoreWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E609 /* ScoreWindow.swift */; };
 		A1000001000000000000E709 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000E60A /* Assets.xcassets */; };
@@ -57,13 +57,15 @@
 		A1000001000000000000FA02 /* TemplatePresetPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FA12 /* TemplatePresetPreview.swift */; };
 		A1000001000000000000FB01 /* PortActivityMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FB11 /* PortActivityMonitor.swift */; };
 		A1000001000000000000FB02 /* PortActivityMonitorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FB12 /* PortActivityMonitorTests.swift */; };
-		AABBCCDD00110011AABBCCEE /* vexflow.js in Resources */ = {isa = PBXBuildFile; fileRef = AABBCCDD00110011AABBCCDD /* vexflow.js */; };
 		A1000001000000000000FD01 /* LiveScoreFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FD11 /* LiveScoreFeed.swift */; };
 		A1000001000000000000FD02 /* LiveScoreEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FD12 /* LiveScoreEngine.swift */; };
 		A1000001000000000000FD03 /* LiveScoreMiniView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FD13 /* LiveScoreMiniView.swift */; };
-		A1000001000000000000FD05 /* LiveScoreWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FD15 /* LiveScoreWindowController.swift */; };
 		A1000001000000000000FD04 /* LiveScoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FD14 /* LiveScoreTests.swift */; };
+		A1000001000000000000FD05 /* LiveScoreWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FD15 /* LiveScoreWindowController.swift */; };
+		A1000001000000000000FE20 /* MusicXMLWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FE21 /* MusicXMLWriter.swift */; };
 		A1000001000000000000FE22 /* MusicXMLWriterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FE23 /* MusicXMLWriterTests.swift */; };
+		A1000001000000000000FE32 /* ScoreCleanupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FE33 /* ScoreCleanupTests.swift */; };
+		AABBCCDD00110011AABBCCEE /* vexflow.js in Resources */ = {isa = PBXBuildFile; fileRef = AABBCCDD00110011AABBCCDD /* vexflow.js */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -99,7 +101,7 @@
 		A1000001000000000000E604 /* SettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsStore.swift; sourceTree = "<group>"; };
 		A1000001000000000000E605 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		A1000001000000000000E607 /* ScoreRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoreRenderer.swift; sourceTree = "<group>"; };
-		A1000001000000000000FE21 /* MusicXMLWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicXMLWriter.swift; sourceTree = "<group>"; };
+		A1000001000000000000FE31 /* ScoreCleanup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoreCleanup.swift; sourceTree = "<group>"; };
 		A1000001000000000000E608 /* ScoreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoreView.swift; sourceTree = "<group>"; };
 		A1000001000000000000E609 /* ScoreWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoreWindow.swift; sourceTree = "<group>"; };
 		A1000001000000000000E60A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -132,13 +134,15 @@
 		A1000001000000000000FA12 /* TemplatePresetPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemplatePresetPreview.swift; sourceTree = "<group>"; };
 		A1000001000000000000FB11 /* PortActivityMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortActivityMonitor.swift; sourceTree = "<group>"; };
 		A1000001000000000000FB12 /* PortActivityMonitorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortActivityMonitorTests.swift; sourceTree = "<group>"; };
-		AABBCCDD00110011AABBCCDD /* vexflow.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = vexflow.js; sourceTree = "<group>"; };
 		A1000001000000000000FD11 /* LiveScoreFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveScoreFeed.swift; sourceTree = "<group>"; };
 		A1000001000000000000FD12 /* LiveScoreEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveScoreEngine.swift; sourceTree = "<group>"; };
 		A1000001000000000000FD13 /* LiveScoreMiniView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveScoreMiniView.swift; sourceTree = "<group>"; };
-		A1000001000000000000FD15 /* LiveScoreWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveScoreWindowController.swift; sourceTree = "<group>"; };
 		A1000001000000000000FD14 /* LiveScoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveScoreTests.swift; sourceTree = "<group>"; };
+		A1000001000000000000FD15 /* LiveScoreWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveScoreWindowController.swift; sourceTree = "<group>"; };
+		A1000001000000000000FE21 /* MusicXMLWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicXMLWriter.swift; sourceTree = "<group>"; };
 		A1000001000000000000FE23 /* MusicXMLWriterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicXMLWriterTests.swift; sourceTree = "<group>"; };
+		A1000001000000000000FE33 /* ScoreCleanupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoreCleanupTests.swift; sourceTree = "<group>"; };
+		AABBCCDD00110011AABBCCDD /* vexflow.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = vexflow.js; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -214,6 +218,7 @@
 				A1000001000000000000F918 /* SoundFontSettingsView.swift */,
 				A1000001000000000000F917 /* SoundFontSites.swift */,
 				A1000001000000000000E607 /* ScoreRenderer.swift */,
+				A1000001000000000000FE31 /* ScoreCleanup.swift */,
 				A1000001000000000000FE21 /* MusicXMLWriter.swift */,
 				A1000001000000000000FD13 /* LiveScoreMiniView.swift */,
 				A1000001000000000000FD15 /* LiveScoreWindowController.swift */,
@@ -247,6 +252,7 @@
 				A1000001000000000000FB12 /* PortActivityMonitorTests.swift */,
 				A1000001000000000000FD14 /* LiveScoreTests.swift */,
 				A1000001000000000000FE23 /* MusicXMLWriterTests.swift */,
+				A1000001000000000000FE33 /* ScoreCleanupTests.swift */,
 			);
 			path = ImpromptuTests;
 			sourceTree = "<group>";
@@ -383,6 +389,7 @@
 				A1000001000000000000F908 /* SoundFontSettingsView.swift in Sources */,
 				A1000001000000000000F907 /* SoundFontSites.swift in Sources */,
 				A1000001000000000000E706 /* ScoreRenderer.swift in Sources */,
+				A1000001000000000000FE30 /* ScoreCleanup.swift in Sources */,
 				A1000001000000000000FE20 /* MusicXMLWriter.swift in Sources */,
 				A1000001000000000000FD03 /* LiveScoreMiniView.swift in Sources */,
 				A1000001000000000000FD05 /* LiveScoreWindowController.swift in Sources */,
@@ -404,6 +411,7 @@
 				A1000001000000000000FB02 /* PortActivityMonitorTests.swift in Sources */,
 				A1000001000000000000FD04 /* LiveScoreTests.swift in Sources */,
 				A1000001000000000000FE22 /* MusicXMLWriterTests.swift in Sources */,
+				A1000001000000000000FE32 /* ScoreCleanupTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
