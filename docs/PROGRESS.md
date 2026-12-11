@@ -3,6 +3,8 @@
 > 기준: `docs/v2.0/PHASES.md`. 상태: 대기 / 진행 중 / PASS / FAIL / BLOCKED / PENDING_MANUAL_VERIFICATION
 > ● = Level 3 독립 기술 검증 대상
 
+**v2.0.0 릴리스 완료 (2026-12-11):** 태그 `v2.0.0` = `d142ecd` (`release: 2.0.0`), GitHub Release https://github.com/purecein/impromptu-app/releases/tag/v2.0.0 (Impromptu-2.0.0.dmg, 유니버설 · Apple Development 서명 · 미공증, SHA-256 `039929f3…84cbbce2`). v2.0 → main 병합은 하지 않음.
+
 | Phase | 내용 | 의존성 | 상태 | 비고 |
 |-------|------|--------|------|------|
 | 0 | 환경 · 브랜치 · 규칙 파일 | — | PASS | AC-0.1~0.3 PASS (2026-12-07) |
@@ -49,7 +51,6 @@
 | Phase 13 | Low | 악보 PDF가 한 줄로만 나옴 (v1 렌더러 동작) | 해결 (Task 14.2) |
 | Phase 13 (L5) | Low | 실시간 피드 분기에서 원점 · 제외 확인을 녹음 경로와 중복 수행 (기능 영향 없음) | 보류 |
 | Phase 13 | Low | 실시간 엔진에서 서로 다른 held key가 4,096개를 넘으면 일부 Note Off 짝이 어긋날 수 있음 | 수용 |
-| Phase 15 | Low | LiveScoreWindowTests가 테스트마다 UserDefaults 도메인(plist)을 만들고 지우지 않음 (~/Library/Preferences에 54개 누적) | Phase 16에서 정리 |
 | Phase 16 (L3) | Low | 편집 파일 비교와 교체(rename) 사이 외부 쓰기 경쟁, 교체 중 프로세스 종료 시 일부 파일만 갱신, 편집 직전 권한 변경 유실, 같은 이름 다른 경로 편집 오류, Off 없는 음은 마지막 이벤트 tick에서 종료, BPM 편집 시트의 일반 저장 실패 문구 | 수용 |
 | Phase 16 | Low | 기존 AudioEngine.swift:137 CFString 포인터 경고, quantizeTick UInt32 최대 tick 부근 오버플로 가능성 | 수용 |
 | Phase 15 | 해결 | LiveScoreWindowTests 등 테스트 UserDefaults 정리 추가 (removePersistentDomain 후 빈 plist는 남음, 누적 1871개 삭제) | Phase 16 |
